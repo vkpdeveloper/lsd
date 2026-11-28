@@ -634,14 +634,28 @@ pub(crate) fn save_scaled(mut img: image::DynamicImage, px: u32, out: &Path) -> 
     save_png(out, rgba.width(), rgba.height(), &rgba)
 }
 
-/// Writes straight RGBA as a fast-compressed PNG. Atomic: a reader never sees
-/// a partial file.
+/// Writes straight RGBA as a fast-compressed PNG, without an alpha channel
+/// when nothing is transparent (a seventh smaller and quicker to decode).
+/// Atomic: a reader never sees a partial file.
 pub(crate) fn save_png(out: &Path, width: u32, height: u32, rgba: &[u8]) -> Option<(u32, u32)> {
     use image::ImageEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let opaque = rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255);
+    let rgb: Vec<u8>;
+    let (data, color) = if opaque {
+        rgb = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|px| [px[0], px[1], px[2]])
+            .collect();
+        (&rgb[..], image::ExtendedColorType::Rgb8)
+    } else {
+        (rgba, image::ExtendedColorType::Rgba8)
+    };
     let mut png = Vec::new();
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .write_image(data, width, height, color)
         .ok()?;
     write_atomic(out, &png)?;
     Some((width, height))
@@ -667,9 +681,10 @@ pub(crate) fn tmp_path(out: &Path, ext: &str) -> PathBuf {
 }
 
 /// Rounds a wanted pixel size up to a few fixed buckets so the cache holds at
-/// most a handful of sizes per file.
+/// most a handful of sizes per file. Steps above 512 are small because every
+/// extra pixel is decoded by the terminal and, over SSH, sent across.
 pub fn bucket(px: u32) -> u32 {
-    [64, 128, 256, 512, 1024, 2048]
+    [64, 128, 256, 512, 768, 1024, 1280, 1536, 2048]
         .into_iter()
         .find(|&b| b >= px)
         .unwrap_or(2048)

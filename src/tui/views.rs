@@ -15,7 +15,7 @@ use super::ui::{
     Ctx, centered, fill, glyph, glyph_in, keys_at, keys_width, rename_field, text, text_right,
     vline,
 };
-use super::work::{Lookup, PRIO_PREVIEW, PRIO_VISIBLE};
+use super::work::{Listing, Lookup, PRIO_PREVIEW, PRIO_VISIBLE};
 use crate::doc::Line;
 use crate::entry::{Entry, SortKey};
 use crate::fmt;
@@ -409,10 +409,12 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
 
     if let (true, Some(parent)) = (show_parent, &parent) {
         if let Some(list) = app.dir(parent) {
-            let idx = app::visible(&list.entries, app.hidden, "");
-            let at = idx.iter().position(|&i| list.entries[i].path == app.cwd);
-            let rows: Vec<&Entry> = idx.iter().map(|&i| &list.entries[i]).collect();
-            column(buf, cx, parent_rect, &rows, at, th.soft, &mut app.hits);
+            let name = app
+                .cwd
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            let name = name.as_deref();
+            column(buf, cx, parent_rect, &list, app.hidden, name, &mut app.hits);
         }
         vline(buf, parent_rect.right(), area, th.faint);
     }
@@ -457,13 +459,17 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         return;
     };
     if e.is_dir && !e.name.ends_with(".app") {
-        if let Some(list) = app.dir(&e.path) {
-            let idx = app::visible(&list.entries, app.hidden, "");
-            let rows: Vec<&Entry> = idx.iter().map(|&i| &list.entries[i]).collect();
-            if rows.is_empty() {
-                centered(buf, child, "Empty folder", th.faint);
-            }
-            column(buf, cx, child, &rows, None, th.soft, &mut app.hits);
+        // While the selection moves fast, only folders already read show:
+        // reading each one passed over is wasted work.
+        let list = if cx.settled {
+            app.dir(&e.path)
+        } else {
+            app.dirs.get(&e.path).cloned()
+        };
+        if let Some(list) = list
+            && !column(buf, cx, child, &list, app.hidden, None, &mut app.hits)
+        {
+            centered(buf, child, "Empty folder", th.faint);
         }
     } else {
         let inner = Rect {
@@ -476,32 +482,44 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
 }
 
-/// A read-only column of another folder. Clicking an item goes there.
+/// A read-only column of another folder, with the item named `highlight`
+/// marked. Clicking
+/// an item goes there. False when nothing in it shows.
+///
+/// It walks only as far as the rows it draws: the folder may be huge and this
+/// runs every frame.
 fn column(
     buf: &mut Buffer,
     cx: &mut Ctx,
     area: Rect,
-    rows: &[&Entry],
-    highlight: Option<usize>,
-    style: Style,
+    list: &Listing,
+    hidden: bool,
+    highlight: Option<&str>,
     hits: &mut Vec<(Rect, Hit)>,
-) {
+) -> bool {
+    let rows = || list.entries.iter().filter(|e| hidden || !e.is_hidden());
     let page = area.height as usize;
-    let scroll = match highlight {
-        Some(h) if h >= page => h + 1 - page / 2,
+    // Names, not paths: comparing paths goes component by component, and in
+    // a huge folder that alone took milliseconds a frame.
+    let mut walk = rows();
+    let at = highlight.and_then(|name| walk.position(|e| e.name == name));
+    // Rows after the highlight, as far as the last page could need.
+    let after = walk.take(page).count();
+    let scroll = match at {
+        Some(h) if h >= page => (h + 1 - page / 2).min((h + 1 + after).saturating_sub(page)),
         _ => 0,
-    }
-    .min(rows.len().saturating_sub(page));
-    for (r, e) in rows.iter().skip(scroll).take(page).enumerate() {
+    };
+    for (r, e) in rows().skip(scroll).take(page).enumerate() {
         let row = Rect::new(area.x, area.y + r as u16, area.width, 1);
-        let s = if highlight == Some(scroll + r) {
-            style
+        let s = if at == Some(scroll + r) {
+            cx.th.soft
         } else {
             Style::new()
         };
         column_row(buf, cx, row, e, s, false);
         hits.push((row, Hit::Reveal(e.path.clone())));
     }
+    rows().next().is_some()
 }
 
 fn column_row(buf: &mut Buffer, cx: &mut Ctx, row: Rect, e: &Entry, style: Style, marked: bool) {

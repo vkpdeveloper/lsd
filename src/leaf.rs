@@ -17,18 +17,7 @@ pub fn reads(entry: &Entry) -> bool {
     !entry.is_dir
         && matches!(
             entry.ext().as_str(),
-            "pdf"
-                | "epub"
-                | "md"
-                | "markdown"
-                | "mdown"
-                | "mkd"
-                | "docx"
-                | "pptx"
-                | "xlsx"
-                | "ods"
-                | "csv"
-                | "tsv"
+            "pdf" | "epub" | "md" | "markdown" | "mdown" | "mkd" | "docx" | "pptx" | "xlsx" | "ods"
         )
 }
 

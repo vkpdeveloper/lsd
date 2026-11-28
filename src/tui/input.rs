@@ -12,6 +12,7 @@ use ratatui::layout::Position;
 
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::git;
+use super::table::Outcome;
 
 /// Last left click, for double clicks.
 #[derive(Default)]
@@ -113,7 +114,9 @@ pub fn handle(app: &mut App, clicks: &mut Clicks, event: Event) -> bool {
 
 fn key(app: &mut App, k: KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl && k.code == KeyCode::Char('c') {
+    // Unsaved changes in a table are asked about first.
+    let unsaved = matches!(&app.mode, Mode::Table(t) if t.dirty());
+    if ctrl && k.code == KeyCode::Char('c') && !unsaved {
         app.quit = true;
         return;
     }
@@ -135,6 +138,14 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Help => app.mode = Mode::Normal,
         Mode::QuickLook => quick_look(app, k),
         Mode::Diff { .. } => git::key(app, k),
+        Mode::Table(t) => {
+            if let Outcome::Leave { saved } = t.key(k) {
+                app.mode = Mode::Normal;
+                if saved {
+                    app.load(app.cwd.clone());
+                }
+            }
+        }
     }
 }
 
@@ -500,7 +511,7 @@ fn ex(app: &mut App, line: &str) {
 
 /// Where the word before the end of `text` starts, for Ctrl-w: spaces, then
 /// a run of letters and digits or a run of other characters.
-fn word_start(text: &[char]) -> usize {
+pub(super) fn word_start(text: &[char]) -> usize {
     let mut i = text.len();
     while i > 0 && text[i - 1].is_whitespace() {
         i -= 1;
@@ -647,6 +658,10 @@ fn quick_look(app: &mut App, k: KeyEvent) {
 }
 
 fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
+    if let Mode::Table(t) = &mut app.mode {
+        t.mouse(m);
+        return true;
+    }
     let pos = Position::new(m.column, m.row);
     let hit = app
         .hits

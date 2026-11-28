@@ -12,6 +12,7 @@ use ratatui::layout::Rect;
 
 use super::git::Git;
 use super::input::Pending;
+use super::table::{self, Table};
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 use crate::places::{self, Place};
@@ -56,6 +57,8 @@ pub enum Mode {
     Diff {
         full: bool,
     },
+    /// A CSV or TSV file, full screen.
+    Table(Box<Table>),
 }
 
 pub struct Visual {
@@ -707,6 +710,13 @@ impl App {
         let (path, name) = (e.path.clone(), e.name.clone());
         if e.is_dir && !name.ends_with(".app") {
             self.go(path);
+            return;
+        }
+        if table::is_table(&name) && !e.is_dir && e.size <= table::MAX_BYTES {
+            match Table::open(&path) {
+                Ok(t) => self.mode = Mode::Table(Box::new(t)),
+                Err(err) => self.fail(format!("Could not open “{name}”: {err}")),
+            }
             return;
         }
         if leaf::reads(e)

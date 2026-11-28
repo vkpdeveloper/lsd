@@ -51,6 +51,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             None => app.mode = Mode::Normal,
         }
     }
+    if let Mode::Table(t) = &mut app.mode {
+        return t.draw(buf, area, cx.th);
+    }
     if matches!(app.mode, Mode::Diff { full: true }) {
         match app.current().cloned() {
             Some(e) if git::full(buf, area, app, &e, cx) => return,

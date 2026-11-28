@@ -13,6 +13,8 @@ Quick Look and file operations.
   QuickLook on macOS and the freedesktop thumbnailers on Linux. Code and
   JSON preview as colored text, and Markdown as formatted text.
 - `.env` files preview with their values hidden. Press `zv` to show them.
+- CSV and TSV files open as a table you can scroll, sort, search and edit.
+  See [Tables](#tables).
 - Web pages preview as the page itself, drawn by WebKit on macOS and by
   Chrome, Chromium, Brave or Edge on Linux (`chrome-headless-shell` is
   fastest). They load only files from the page's own folder and never touch
@@ -22,7 +24,7 @@ Quick Look and file operations.
 - Git aware: changed files are marked, and the preview pane shows a changed
   file's diff.
 - Matches your terminal's colors on its own, light or dark.
-- PDFs, EPUBs, Markdown, office files and tables open in
+- PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.
 - Fast: a folder of pictures lists in under 10 ms, and the browser builds
@@ -108,7 +110,7 @@ list inside lsd.
 | `0` `$` | Start, end of a row of icons |
 | `f`x `F`x `;` `,` | Next, previous name starting with x |
 | `/` | Filter. `n` and `N` find the last filter again |
-| `Enter` | Open: folders in place, documents in Leaf, the rest in their app |
+| `Enter` | Open: folders in place, CSV files as a table, documents in Leaf, the rest in their app |
 | `gx` | Open in the default app |
 | `-` `Backspace` | Enclosing folder |
 | `Ctrl-o` `Ctrl-i`, `[` `]` | Back, forward |
@@ -172,6 +174,32 @@ folder anymore, so only the folder's mark shows them.
 Diffs longer than 20,000 lines show their first 20,000. Plain `lsd` and
 `lsd -l` don't ask git, so they stay as fast as `ls`.
 
+## Tables
+
+`Enter` on a `.csv` or `.tsv` file opens it as a table. The header row and
+row numbers stay in place as you scroll, and the line under the table shows
+the whole of the selected cell. Columns of numbers are right-aligned and sort
+by value. The separator is guessed from the first line: comma, semicolon,
+tab or `|`.
+
+| Keys | |
+| --- | --- |
+| `h` `j` `k` `l`, `Tab` | Move between cells |
+| `gg` `G`, `0` `$` | First, last row; first, last column |
+| `Ctrl-d` `Ctrl-u`, `Ctrl-f` `Ctrl-b` | Half a page, a page |
+| `s` | Sort by the column: up, down, then back to file order |
+| `/` `n` `N` | Search, next, previous match. A lowercase search ignores case |
+| `Enter` `i` | Edit the cell. `Enter` keeps it, `Tab` keeps it and edits the next one, `Esc` cancels |
+| `o` `O` | Add a row below, above |
+| `dd` | Delete the row |
+| `Ctrl-s` | Save |
+| `q` `Esc` | Back to the files. With unsaved changes, lsd asks first |
+
+Click a cell to select it, and scroll to move up and down. Saving rewrites
+only the rows you changed: the others keep their exact bytes, quotes and line
+endings. Sorting changes the view, not the file. Files over 256 MB open in
+their usual app.
+
 ## Leaf
 
 lsd opens documents with [Leaf](https://github.com/DeepanshuMishraa/leaf), a
@@ -189,7 +217,6 @@ browser, `Enter` on one of these files opens it in Leaf, in the same terminal:
 | Markdown | `.md` `.markdown` `.mdown` `.mkd` |
 | Word, PowerPoint, Excel | `.docx` `.pptx` `.xlsx` |
 | OpenDocument spreadsheets | `.ods` |
-| Tables | `.csv` `.tsv` |
 
 Press `Esc` in Leaf to come back to lsd. `gx` opens any of these in
 its usual app instead, and so does `Enter` when Leaf isn't installed.

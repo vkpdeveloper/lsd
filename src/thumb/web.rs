@@ -358,10 +358,9 @@ mod chromium {
         UNSHARE
             .get_or_init(|| {
                 let path = which("unshare")?;
-                Command::new(&path)
-                    .args(["--map-current-user", "--net", "true"])
-                    .status()
-                    .is_ok_and(|s| s.success())
+                // Quietly: where namespaces are off, unshare says so on
+                // stderr, which is the screen lsd is drawing on.
+                run(Command::new(&path).args(["--map-current-user", "--net", "true"]))
                     .then_some(path)
             })
             .as_ref()

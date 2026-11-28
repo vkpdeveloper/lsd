@@ -21,7 +21,7 @@ Quick Look and file operations.
   the network. Until the picture is ready, or with no browser, you see the
   source.
 - Icons, list, columns and gallery views, Finder-style dates, sizes and kinds.
-- Mouse support: click, double click, right click to mark, and scrolling
+- Mouse support: click, double click, a right-click menu, and scrolling
   the files or the preview. Press `zm` to turn it off and select text instead.
 - Git aware: changed files are marked, and the preview pane shows a changed
   file's diff.
@@ -139,8 +139,9 @@ list inside lsd.
 | `q` `ZZ` `:q` | Quit |
 
 The mouse works too. Click to select, double click to open, and click the
-toolbar, sidebar, path and prompts. Right click, Shift-click or Ctrl-click
-marks. The wheel scrolls whatever is under it, the files or the preview.
+toolbar, sidebar, path and prompts. Shift-click or Ctrl-click marks. Right
+click opens a menu for the item, or for the folder on empty space. The wheel
+scrolls whatever is under it, the files or the preview.
 
 ## Git
 

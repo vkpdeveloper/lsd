@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 
 use super::git::Git;
 use super::input::Pending;
+use super::menu::Menu;
 use super::table::{self, Table};
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
@@ -60,6 +61,8 @@ pub enum Mode {
     },
     /// A CSV or TSV file, full screen.
     Table(Box<Table>),
+    /// The right-click menu.
+    Menu(Menu),
 }
 
 pub struct Visual {
@@ -125,6 +128,10 @@ pub enum Hit {
     Diff,
     /// A key hint: a click presses the key.
     Key(KeyCode),
+    /// An entry of the right-click menu.
+    Menu(usize),
+    /// Empty space in the files: a right click opens the folder's menu.
+    Background,
 }
 
 /// How long to hold the old frame while a folder loads, so fast folders

@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, Rename, View};
 use super::git;
+use super::menu;
 use super::pics::Pics;
 use super::theme::Theme;
 use super::views;
@@ -104,6 +105,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             }
         });
     app.git.pane = pane.is_some() || app.view == View::Columns;
+    // First, so the items drawn over it take the click.
+    app.hits.push((body, Hit::Background));
 
     if let Some(err) = &app.error {
         let msg = format!("Can’t open this folder: {err}");
@@ -137,6 +140,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     if matches!(app.mode, Mode::Help) {
         help(buf, area, cx);
     }
+    menu::draw(buf, area, app, cx.th);
 }
 
 fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
@@ -542,7 +546,7 @@ const HELP: &[(&str, &str)] = &[
     ("q  ZZ  :q", "Quit"),
 ];
 
-const REVEAL: &str = if cfg!(target_os = "macos") {
+pub const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in Finder"
 } else {
     "Show in file manager"

@@ -12,6 +12,7 @@ use ratatui::layout::Position;
 
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::git;
+use super::menu;
 use super::table::Outcome;
 
 /// Last left click, for double clicks.
@@ -146,6 +147,7 @@ fn key(app: &mut App, k: KeyEvent) {
                 }
             }
         }
+        Mode::Menu(_) => menu::key(app, k),
     }
 }
 
@@ -679,15 +681,29 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         MouseEventKind::Down(button @ (MouseButton::Left | MouseButton::Right)) => {
             app.status = None;
             app.keys = Pending::default();
-            // A key hint does what its key does, in whatever mode drew it.
-            if let Some(Hit::Key(code)) = hit {
-                key(app, KeyEvent::new(code, KeyModifiers::NONE));
-                return true;
+            match hit {
+                // A key hint does what its key does, in whatever mode drew it.
+                Some(Hit::Key(code)) => {
+                    key(app, KeyEvent::new(code, KeyModifiers::NONE));
+                    return true;
+                }
+                Some(Hit::Menu(i)) => {
+                    menu::run(app, i);
+                    return true;
+                }
+                _ => {}
             }
             match app.mode {
                 Mode::Help | Mode::Confirm(_) => {
                     app.mode = Mode::Normal;
                     return true;
+                }
+                // A right click elsewhere opens a new menu there.
+                Mode::Menu(_) => {
+                    app.mode = Mode::Normal;
+                    if button == MouseButton::Left {
+                        return true;
+                    }
                 }
                 Mode::Rename(_) => app.commit_rename(),
                 Mode::Filter | Mode::Command(_) => app.mode = Mode::Normal,
@@ -696,11 +712,18 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 _ => {}
             }
             let Some(hit) = hit else { return true };
-            // Right click, or a click with Shift or Ctrl, marks without
-            // opening anything.
-            if button == MouseButton::Right
-                || m.modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL)
+            if button == MouseButton::Right {
+                clicks.last = None;
+                match hit {
+                    Hit::Item(i) => menu::open(app, Some(i), pos),
+                    Hit::Background => menu::open(app, None, pos),
+                    _ => {}
+                }
+                return true;
+            }
+            // Shift or Ctrl marks without opening anything.
+            if m.modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL)
             {
                 clicks.last = None;
                 if let Hit::Item(i) = hit {
@@ -720,8 +743,11 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = m.kind == MouseEventKind::ScrollUp;
-            // Nothing behind a prompt or the help moves.
-            if matches!(app.mode, Mode::Help | Mode::Confirm(_) | Mode::Rename(_)) {
+            // Nothing behind a prompt, a menu or the help moves.
+            if matches!(
+                app.mode,
+                Mode::Help | Mode::Confirm(_) | Mode::Rename(_) | Mode::Menu(_)
+            ) {
                 return false;
             }
             if matches!(app.mode, Mode::Diff { .. }) || hit == Some(Hit::Diff) {
@@ -740,6 +766,19 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 app.update_visual();
             }
             true
+        }
+        // Hovering highlights a menu entry.
+        MouseEventKind::Moved => {
+            let Mode::Menu(menu) = &mut app.mode else {
+                return false;
+            };
+            let sel = match hit {
+                Some(Hit::Menu(i)) => Some(i),
+                _ => None,
+            };
+            let changed = menu.sel != sel;
+            menu.sel = sel;
+            changed
         }
         _ => false,
     }
@@ -782,7 +821,7 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         Hit::Sort(key) => app.sort_by(key),
         // A click puts the keys in the diff; a double click goes full screen.
         Hit::Diff => git::focus(app, double),
-        Hit::Text | Hit::Key(_) => {}
+        Hit::Text | Hit::Key(_) | Hit::Menu(_) | Hit::Background => {}
     }
 }
 
@@ -1088,15 +1127,53 @@ mod tests {
     }
 
     #[test]
-    fn right_and_modified_clicks_mark() {
+    fn shift_and_ctrl_clicks_mark() {
         let mut app = app(ABC);
-        let right = MouseEventKind::Down(MouseButton::Right);
-        mouse_on(&mut app, right, NONE, Some(Hit::Item(2)));
+        mouse_on(&mut app, LEFT, KeyModifiers::SHIFT, Some(Hit::Item(2)));
         mouse_on(&mut app, LEFT, KeyModifiers::CONTROL, Some(Hit::Item(4)));
         assert_eq!(names(&app.targets()), ["c", "e"]);
         assert_eq!(app.sel, 4, "the selection stays on the clicked item");
         mouse_on(&mut app, LEFT, KeyModifiers::SHIFT, Some(Hit::Item(2)));
         assert_eq!(names(&app.targets()), ["e"]);
+    }
+
+    fn entries(app: &App) -> Vec<menu::Action> {
+        match &app.mode {
+            Mode::Menu(m) => m.entries.clone(),
+            _ => panic!("no menu"),
+        }
+    }
+
+    #[test]
+    fn right_click_menu() {
+        use menu::Action;
+        let mut app = app(ABC);
+        let right = MouseEventKind::Down(MouseButton::Right);
+        // On a marked item the menu acts on every marked item.
+        press(&mut app, "mm");
+        mouse_on(&mut app, right, NONE, Some(Hit::Item(1)));
+        assert_eq!(app.sel, 1);
+        assert_eq!(entries(&app)[0], Action::Open);
+        assert!(!entries(&app).contains(&Action::Paste), "nothing to paste");
+        press(&mut app, "jjjjj<CR>");
+        assert_eq!(clip(&app), (vec!["a", "b"], true), "the fifth entry is Cut");
+        // On an unmarked item, only on that one.
+        press(&mut app, "m");
+        mouse_on(&mut app, right, NONE, Some(Hit::Item(5)));
+        assert!(app.marks.is_empty());
+        assert!(entries(&app).contains(&Action::Paste));
+        // A left click outside closes it without doing anything.
+        mouse_on(&mut app, LEFT, NONE, Some(Hit::Item(0)));
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(app.sel, 5);
+        // Empty space gets the folder's entries.
+        mouse_on(&mut app, right, NONE, Some(Hit::Background));
+        let folder = entries(&app);
+        assert!(folder.contains(&Action::Hidden) && !folder.contains(&Action::Open));
+        let at = folder.iter().position(|&a| a == Action::Hidden).unwrap();
+        mouse_on(&mut app, LEFT, NONE, Some(Hit::Menu(at)));
+        assert!(app.hidden);
+        assert!(matches!(app.mode, Mode::Normal));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 mod app;
 mod git;
 mod input;
+mod menu;
 mod pics;
 mod table;
 mod theme;

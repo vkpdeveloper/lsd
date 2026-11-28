@@ -23,6 +23,11 @@ pub fn reads(entry: &Entry) -> bool {
 
 /// The `leaf` command, if it is installed.
 pub fn command() -> Option<PathBuf> {
+    find("leaf")
+}
+
+/// A program on PATH or in the usual install folders.
+pub fn find(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let fallbacks = [
@@ -33,7 +38,7 @@ pub fn command() -> Option<PathBuf> {
     ];
     std::env::split_paths(&path)
         .chain(fallbacks.into_iter().flatten())
-        .map(|dir| dir.join("leaf"))
+        .map(|dir| dir.join(name))
         .find(|p| is_executable(p))
 }
 

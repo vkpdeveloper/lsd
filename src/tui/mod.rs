@@ -16,7 +16,7 @@ mod views;
 mod work;
 
 use std::io::{self, BufWriter, Stdout, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -35,9 +35,9 @@ use ratatui::layout::Rect;
 
 use crate::entry::Sort;
 use crate::glyph::Icons;
-use crate::leaf;
 use crate::term::Term;
-use app::App;
+use crate::{editor, leaf};
+use app::{App, Handoff};
 use pics::Pics;
 use theme::Theme;
 use work::{Loader, Msg};
@@ -222,8 +222,8 @@ impl Tui {
             if self.app.quit {
                 break;
             }
-            if let Some((reader, path)) = self.app.read.take() {
-                self.read(terminal, &reader, &path)?;
+            if let Some(handoff) = self.app.handoff.take() {
+                self.hand_off(terminal, handoff)?;
                 dirty = true;
             }
             let now = Instant::now();
@@ -242,21 +242,22 @@ impl Tui {
         Ok(())
     }
 
-    /// Hands the terminal to Leaf until it quits, then takes it back. lsd stays
-    /// on the alternate screen, so the shell never flashes in between. The
-    /// screen is cleared first: Leaf only draws the cells it fills, so anything
-    /// left over would show through its pages.
-    fn read(
-        &mut self,
-        terminal: &mut Terminal<Backend>,
-        reader: &Path,
-        path: &Path,
-    ) -> io::Result<()> {
+    /// Hands the terminal to Leaf or the editor until it quits, then takes it
+    /// back. lsd stays on the alternate screen, so the shell never flashes in
+    /// between. The screen is cleared first: Leaf only draws the cells it
+    /// fills, so anything left over would show through its pages.
+    fn hand_off(&mut self, terminal: &mut Terminal<Backend>, handoff: Handoff) -> io::Result<()> {
         self.input.pause();
         terminal.clear()?;
         execute!(terminal.backend_mut(), DisableMouseCapture, cursor::Show)?;
         disable_raw_mode()?;
-        let result = leaf::open(reader, path);
+        let result = match &handoff {
+            Handoff::Leaf { leaf, path } => leaf::open(leaf, path).map_err(|reason| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                format!("Leaf could not open “{name}”: {reason}")
+            }),
+            Handoff::Edit { editor, path } => editor::open(editor, path),
+        };
         enable_raw_mode()?;
         execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
         if self.app.mouse {
@@ -265,10 +266,13 @@ impl Tui {
         terminal.clear()?;
         self.pics.forget();
         self.input.resume();
-        if let Err(reason) = result {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.app
-                .fail(format!("Leaf could not open “{name}”: {reason}"));
+        match result {
+            Err(msg) => self.app.fail(msg),
+            // The file may have changed: new size, date and git status.
+            Ok(()) if matches!(handoff, Handoff::Edit { .. }) => {
+                self.app.load(self.app.cwd.clone())
+            }
+            Ok(()) => {}
         }
         Ok(())
     }

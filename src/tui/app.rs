@@ -18,7 +18,7 @@ use super::table::{self, Table};
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 use crate::places::{self, Place};
-use crate::{fsops, leaf};
+use crate::{doc, editor, fsops, leaf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -39,6 +39,14 @@ impl View {
             View::Gallery => "Gallery",
         }
     }
+}
+
+/// A program that takes over the terminal until it quits.
+pub enum Handoff {
+    /// Leaf, reading a document.
+    Leaf { leaf: PathBuf, path: PathBuf },
+    /// The editor, on a text file.
+    Edit { editor: String, path: PathBuf },
 }
 
 pub enum Mode {
@@ -193,8 +201,8 @@ pub struct App {
     pub osc: Vec<u8>,
     /// Hold drawing until this instant while the current folder loads.
     pub defer: Option<Instant>,
-    /// A document to hand to Leaf (the reader, then the file) before the next frame.
-    pub read: Option<(PathBuf, PathBuf)>,
+    /// A program to give the terminal to before the next frame.
+    pub handoff: Option<Handoff>,
     pub git: Git,
     pub quit: bool,
     tx: Sender<Msg>,
@@ -251,7 +259,7 @@ impl App {
             page: 1,
             osc: Vec::new(),
             defer: None,
-            read: None,
+            handoff: None,
             git: Git::new(tx.clone()),
             quit: false,
             tx,
@@ -783,9 +791,15 @@ impl App {
             return;
         }
         if leaf::reads(e)
-            && let Some(reader) = leaf::command()
+            && let Some(leaf) = leaf::command()
         {
-            self.read = Some((reader, path));
+            self.handoff = Some(Handoff::Leaf { leaf, path });
+            return;
+        }
+        if doc::is_text(e)
+            && let Some(editor) = editor::command()
+        {
+            self.handoff = Some(Handoff::Edit { editor, path });
             return;
         }
         self.open_default();

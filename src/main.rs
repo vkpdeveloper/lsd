@@ -1,5 +1,6 @@
 mod diacritics;
 mod doc;
+mod editor;
 mod entry;
 mod epub;
 mod fmt;

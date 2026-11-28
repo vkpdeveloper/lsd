@@ -118,6 +118,17 @@ fn read(entry: &Entry, max: usize, reveal: bool) -> Option<(Kind, String, bool)>
     Some((kind, text, cut))
 }
 
+/// Whether `entry` is a text file: one that could be code, starting with
+/// UTF-8 and no NUL bytes.
+pub fn is_text(entry: &Entry) -> bool {
+    !entry.is_dir
+        && matches!(
+            glyph::class(entry),
+            Class::Code | Class::Text | Class::Other
+        )
+        && read_text(&entry.path, 8192).is_some()
+}
+
 /// The first `max` bytes of the file as UTF-8, if it looks like text. The
 /// flag says it was cut short.
 fn read_text(path: &Path, max: usize) -> Option<(String, bool)> {

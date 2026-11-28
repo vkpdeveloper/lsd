@@ -29,6 +29,8 @@ Quick Look and file operations.
 - PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.
+- Code and other text files open in your editor, Neovim unless you pick
+  another. See [Editor](#editor).
 - Fast: a folder of pictures lists in under 10 ms, and the browser builds
   a frame in well under a millisecond.
 
@@ -112,7 +114,7 @@ list inside lsd.
 | `0` `$` | Start, end of a row of icons |
 | `f`x `F`x `;` `,` | Next, previous name starting with x |
 | `/` | Filter. `n` and `N` find the last filter again |
-| `Enter` | Open: folders in place, CSV files as a table, documents in Leaf, the rest in their app |
+| `Enter` | Open: folders in place, CSV files as a table, documents in Leaf, text and code in your editor, the rest in their app |
 | `gx` | Open in the default app |
 | `-` `Backspace` | Enclosing folder |
 | `Ctrl-o` `Ctrl-i`, `[` `]` | Back, forward |
@@ -227,8 +229,24 @@ browser, `Enter` on one of these files opens it in Leaf, in the same terminal:
 
 Press `Esc` in Leaf to come back to lsd. `gx` opens any of these in
 its usual app instead, and so does `Enter` when Leaf isn't installed.
-Everything else, including pictures, videos, code and older `.doc`, `.xls`
-and `.ppt` files, opens in its usual app.
+Pictures, videos and older `.doc`, `.xls` and `.ppt` files open in their
+usual app.
+
+## Editor
+
+`Enter` on a code or text file that lsd has no viewer for opens it in your
+editor, in the same terminal. Quit the editor and you are back in lsd, with
+the folder up to date.
+
+lsd uses the first of these that is set:
+
+1. `LSD_EDITOR`, for lsd only
+2. `VISUAL`
+3. `EDITOR`
+
+When none is set, it picks the first one installed of Neovim, Helix, Vim, vi
+and nano. A setting can carry options, like `export LSD_EDITOR="hx"` or
+`export LSD_EDITOR="code --wait"`. `gx` still opens the file in its usual app.
 
 ## Terminals
 

@@ -59,13 +59,18 @@ impl Entry {
 
     /// Lowercased extension without the dot, or "" when there is none.
     pub fn ext(&self) -> String {
+        self.ext_raw().to_ascii_lowercase()
+    }
+
+    /// The extension as written, borrowed, for comparing without allocating.
+    fn ext_raw(&self) -> &str {
         if self.is_dir {
-            return String::new();
+            return "";
         }
         Path::new(&self.name)
             .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
     }
 }
 
@@ -118,7 +123,11 @@ pub fn sort(entries: &mut [Entry], sort: Sort) {
         }
         let ord = match sort.key {
             SortKey::Name => Ordering::Equal,
-            SortKey::Kind => a.ext().cmp(&b.ext()),
+            SortKey::Kind => a
+                .ext_raw()
+                .bytes()
+                .map(|c| c.to_ascii_lowercase())
+                .cmp(b.ext_raw().bytes().map(|c| c.to_ascii_lowercase())),
             // Newest and largest first, like Finder and `ls -t` / `ls -S`.
             SortKey::Date => b.modified.cmp(&a.modified),
             SortKey::Size => b.size.cmp(&a.size),
@@ -130,44 +139,40 @@ pub fn sort(entries: &mut [Entry], sort: Sort) {
 
 /// Finder-style name order: case-insensitive, and digit runs compare by value,
 /// so "file 2" sorts before "file 10".
-pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+pub fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
     loop {
-        match (a.peek().copied(), b.peek().copied()) {
+        match (a.chars().next(), b.chars().next()) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let na = take_number(&mut a);
-                let nb = take_number(&mut b);
-                let ord = na
-                    .trim_start_matches('0')
-                    .len()
-                    .cmp(&nb.trim_start_matches('0').len())
-                    .then_with(|| na.trim_start_matches('0').cmp(nb.trim_start_matches('0')));
+                let (na, rest_a) = split_number(a);
+                let (nb, rest_b) = split_number(b);
+                let (na, nb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let ord = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
                 if ord != Ordering::Equal {
                     return ord;
                 }
+                (a, b) = (rest_a, rest_b);
             }
             (Some(x), Some(y)) => {
-                let ord = x.to_lowercase().cmp(y.to_lowercase());
+                let ord = if x.is_ascii() && y.is_ascii() {
+                    x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase())
+                } else {
+                    x.to_lowercase().cmp(y.to_lowercase())
+                };
                 if ord != Ordering::Equal {
                     return ord;
                 }
-                a.next();
-                b.next();
+                (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
             }
         }
     }
 }
 
-fn take_number(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
-    let mut digits = String::new();
-    while let Some(c) = chars.peek().copied().filter(char::is_ascii_digit) {
-        digits.push(c);
-        chars.next();
-    }
-    digits
+/// The run of ASCII digits at the start of `s`, and what follows it.
+fn split_number(s: &str) -> (&str, &str) {
+    s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()))
 }
 
 #[cfg(test)]

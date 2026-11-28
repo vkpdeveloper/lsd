@@ -46,7 +46,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
     let paste = app.clip.is_some();
     let entries = match item {
         Some(i) => {
-            app.select(i);
+            app.pick(i);
             // Like Finder: on a marked item the menu acts on all of them,
             // on any other item only on that one.
             let marked = app.current().is_some_and(|e| app.marks.contains(&e.path));

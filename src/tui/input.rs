@@ -305,8 +305,19 @@ fn target(app: &App, m: Motion, count: Option<usize>) -> Option<usize> {
         }
         Motion::Screen(at) => {
             let last_row = last / cols;
+            // Inside the scroll margin, so the view does not move, except
+            // at the very start or end.
+            let m = app::margin(app.rows_shown());
             let top = app.top_row().min(last_row);
             let bottom = (top + app.rows_shown() - 1).min(last_row);
+            let (top, bottom) = (
+                if top == 0 { 0 } else { (top + m).min(bottom) },
+                if bottom == last_row {
+                    bottom
+                } else {
+                    bottom.saturating_sub(m).max(top)
+                },
+            );
             let row = match at {
                 Align::Top => (top + times - 1).min(bottom),
                 Align::Middle => top + (bottom - top) / 2,
@@ -726,7 +737,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
             {
                 clicks.last = None;
                 if let Hit::Item(i) = hit {
-                    app.select(i);
+                    app.pick(i);
                     toggle_mark_here(app);
                 }
                 return true;
@@ -795,7 +806,7 @@ fn toggle_mark_here(app: &mut App) {
 fn click(app: &mut App, hit: Hit, double: bool) {
     match hit {
         Hit::Item(i) => {
-            app.select(i);
+            app.pick(i);
             if double {
                 if matches!(app.mode, Mode::QuickLook) {
                     app.mode = Mode::Normal;

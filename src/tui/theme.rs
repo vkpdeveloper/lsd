@@ -17,7 +17,7 @@ pub struct Theme {
     pub soft: Style,
     /// Every other row in the list view.
     pub stripe: Style,
-    /// The selection: accent background with readable text.
+    /// The selection: a wash of the accent behind the normal text.
     pub sel: Style,
     /// Accent text, for marks.
     pub accent: Style,
@@ -57,18 +57,15 @@ impl Theme {
             let amount = if c.is_dark() { 0.2 } else { 0.14 };
             rgb(blend(c.bg, color, amount))
         };
-        // Dark themes tend to have a light, pastel blue and light themes a deep
-        // one, so the background color reads best on the accent in both. When we
-        // know the actual blue, pick whichever of fg and bg contrasts more.
-        let sel_fg = match accent {
-            Some(a) if contrast(a, c.fg) > contrast(a, c.bg) => c.fg,
-            _ => c.bg,
-        };
+        // The selection is a wash of the theme's blue under the theme's own
+        // text, softer than a solid bar. Without the actual blue, a plain one.
+        let blue = accent.unwrap_or((66, 135, 245));
+        let tint = if c.is_dark() { 0.36 } else { 0.22 };
         Theme {
             chrome: Style::new().bg(mix(0.06)),
             soft: Style::new().bg(mix(if c.is_dark() { 0.16 } else { 0.12 })),
             stripe: Style::new().bg(mix(0.025)),
-            sel: Style::new().bg(Color::Blue).fg(rgb(sel_fg)),
+            sel: Style::new().bg(rgb(blend(c.bg, blue, tint))).fg(rgb(c.fg)),
             accent: Style::new().fg(Color::Blue),
             dim: Style::new().fg(mix(0.55)),
             faint: Style::new().fg(mix(0.3)),
@@ -109,6 +106,7 @@ fn blend(a: Rgb, b: Rgb, amount: f32) -> Rgb {
 }
 
 /// WCAG contrast ratio between two colors.
+#[cfg(test)]
 fn contrast(a: Rgb, b: Rgb) -> f32 {
     let lum = |(r, g, b): Rgb| {
         let lin = |v: u8| {
@@ -207,17 +205,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_text_contrasts_with_the_accent() {
-        let dark = Colors {
-            fg: (205, 214, 244),
-            bg: (30, 30, 46),
-        };
-        // Pastel blue on a dark theme: dark text.
-        let t = Theme::new(Some(dark), Some((137, 180, 250)), true);
-        assert_eq!(t.sel.fg, Some(Color::Rgb(30, 30, 46)));
-        // Deep blue on a dark theme: light text.
-        let t = Theme::new(Some(dark), Some((0, 0, 200)), true);
-        assert_eq!(t.sel.fg, Some(Color::Rgb(205, 214, 244)));
+    fn selection_keeps_text_readable() {
+        let themes = [
+            ((205, 214, 244), (30, 30, 46)),
+            ((40, 40, 40), (255, 255, 255)),
+        ];
+        for (fg, bg) in themes {
+            for blue in [Some((137, 180, 250)), Some((0, 0, 200)), None] {
+                let t = Theme::new(Some(Colors { fg, bg }), blue, true);
+                let Some(Color::Rgb(r, g, b)) = t.sel.bg else {
+                    panic!("no selection color");
+                };
+                assert!(contrast((r, g, b), fg) >= 4.5, "{fg:?} on {bg:?}, {blue:?}");
+            }
+        }
     }
 
     #[test]

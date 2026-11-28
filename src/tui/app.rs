@@ -311,6 +311,13 @@ impl App {
         self.follow = true;
     }
 
+    /// Selects the item under the pointer. It is on screen already, so the
+    /// view stays put and a double click lands on the same item.
+    pub fn pick(&mut self, i: usize) {
+        self.select(i);
+        self.follow = false;
+    }
+
     pub fn move_by(&mut self, delta: isize) {
         let last = self.visible.len().saturating_sub(1) as isize;
         self.select((self.sel as isize + delta).clamp(0, last.max(0)) as usize);
@@ -1027,14 +1034,24 @@ pub fn grid_step(sel: usize, rows: isize, cols: usize, len: usize) -> Option<usi
     (rows > 0 && sel / cols < last_row).then_some(len - 1)
 }
 
-/// Keeps `sel_row` inside a window of `page` rows starting at `scroll`.
+/// Rows kept between the selection and the edge of a page this tall.
+pub fn margin(page: usize) -> usize {
+    (page / 6).min(3)
+}
+
+/// Keeps `sel_row` inside a window of `page` rows starting at `scroll`, with
+/// a few rows of margin on tall pages so the next rows show before the
+/// selection reaches the edge.
 pub fn follow(scroll: usize, sel_row: usize, page: usize, total: usize) -> usize {
     let page = page.max(1);
+    let margin = margin(page);
+    let lo = sel_row.saturating_sub(margin);
+    let hi = (sel_row + margin).min(total.saturating_sub(1));
     let mut scroll = scroll.min(total.saturating_sub(page));
-    if sel_row < scroll {
-        scroll = sel_row;
-    } else if sel_row >= scroll + page {
-        scroll = sel_row + 1 - page;
+    if lo < scroll {
+        scroll = lo;
+    } else if hi >= scroll + page {
+        scroll = hi + 1 - page;
     }
     scroll
 }
@@ -1129,6 +1146,10 @@ mod tests {
         assert_eq!(follow(10, 4, 5, 20), 4);
         // Clamped when the list shrank.
         assert_eq!(follow(18, 2, 5, 6), 1);
+        // Tall pages keep three rows between the selection and the edge.
+        assert_eq!(follow(0, 15, 18, 40), 1);
+        assert_eq!(follow(10, 12, 18, 40), 9);
+        assert_eq!(follow(22, 39, 18, 40), 22);
     }
 
     #[test]

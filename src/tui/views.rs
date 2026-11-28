@@ -12,7 +12,8 @@ use super::app::{self, App, Hit, Mode};
 use super::git;
 use super::theme::Theme;
 use super::ui::{
-    Ctx, centered, fill, glyph, glyph_in, keys_at, rename_field, text, text_right, vline,
+    Ctx, centered, fill, glyph, glyph_in, keys_at, keys_width, rename_field, text, text_right,
+    vline,
 };
 use super::work::{Lookup, PRIO_PREVIEW, PRIO_VISIBLE};
 use crate::doc::Line;
@@ -888,8 +889,7 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         height: 1,
         ..area
     };
-    fill(buf, head, th.chrome);
-    fill(buf, foot, th.chrome);
+    text(buf, area.x + 1, head.y, "▎", 1, th.accent);
 
     let info = cx.load.info(e);
     let mut facts = vec![
@@ -929,11 +929,11 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         &fmt::ellipsize_end(&facts, fw as usize),
         th.dim,
     );
-    let name_w = area.width.saturating_sub(fw + 6);
+    let name_w = area.width.saturating_sub(fw + 7);
     let name = fmt::ellipsize_middle(&e.name, name_w as usize);
     text(
         buf,
-        area.x + 2,
+        area.x + 3,
         head.y,
         &name,
         name_w,
@@ -945,11 +945,7 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         ("Enter", "open"),
         ("Space/Esc", "close"),
     ];
-    let w: u16 = pairs
-        .iter()
-        .map(|(k, l)| (fmt::width(k) + fmt::width(l) + 3) as u16)
-        .sum::<u16>()
-        - 2;
+    let w = keys_width(&pairs);
     let drawn = keys_at(
         buf,
         area.x + area.width.saturating_sub(w) / 2,

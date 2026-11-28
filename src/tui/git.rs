@@ -459,19 +459,18 @@ pub fn full(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx
         height: 1,
         ..area
     };
-    fill(buf, head, th.chrome);
-    fill(buf, foot, th.chrome);
+    text(buf, area.x + 1, head.y, "▎", 1, th.accent);
     let mut right = area.right() - 2;
     if let Some(doc) = &doc {
         let w = summary_width(doc) as u16;
         right = right.saturating_sub(w);
         summary(buf, right, head.y, w, doc, th);
     }
-    let name_w = right.saturating_sub(area.x + 4);
+    let name_w = right.saturating_sub(area.x + 5);
     let name = fmt::ellipsize_middle(&e.name, name_w as usize);
     text(
         buf,
-        area.x + 2,
+        area.x + 3,
         head.y,
         &name,
         name_w,

@@ -138,14 +138,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     path_bar(buf, path, app, cx);
     hints(buf, hints_row, app, cx);
     if matches!(app.mode, Mode::Help) {
-        help(buf, area, cx);
+        help(buf, area, HELP, cx.th);
     }
     menu::draw(buf, area, app, cx.th);
 }
 
 fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
-    fill(buf, area, th.chrome);
     let y = area.y;
     let mut x = area.x + 2;
     let nav = |on: bool| if on { Style::new() } else { th.faint };
@@ -184,7 +183,7 @@ fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         for (view, label) in View::ALL.iter().zip(&labels) {
             let w = label.len() as u16;
             let style = if *view == app.view {
-                th.sel.add_modifier(Modifier::BOLD)
+                th.accent.add_modifier(Modifier::BOLD)
             } else {
                 th.dim
             };
@@ -207,15 +206,22 @@ fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
 }
 
 fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
-    fill(buf, area, th.soft.remove_modifier(Modifier::BOLD));
+    let filtering = matches!(app.mode, Mode::Filter);
+    let x = text(
+        buf,
+        area.x,
+        area.y,
+        "/ ",
+        2,
+        if filtering { th.accent } else { th.dim },
+    );
     let inner = Rect {
-        x: area.x + 1,
-        width: area.width.saturating_sub(2),
+        x,
+        width: area.right().saturating_sub(x),
         ..area
     };
-    let filtering = matches!(app.mode, Mode::Filter);
     if app.filter.is_empty() && !filtering {
-        text(buf, inner.x, inner.y, "/ Filter", inner.width, th.dim);
+        text(buf, inner.x, inner.y, "Filter", inner.width, th.faint);
         return;
     }
     let chars: Vec<char> = app.filter.chars().collect();
@@ -225,7 +231,7 @@ fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
 
 fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
-    fill(buf, area, th.chrome);
+    vline(buf, area.right() - 1, area, th.faint);
     let mut y = area.y + 1;
     let sections = [
         ("Favorites", app.favorites.clone()),
@@ -242,16 +248,20 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 break;
             }
             let row = Rect::new(area.x + 1, y, area.width - 2, 1);
-            if place.path == app.cwd {
-                fill(buf, row, th.soft);
-            }
+            let here = place.path == app.cwd;
             let mut x = row.x + 1;
             if cx.icons == Icons::Nerd {
-                text(buf, x, y, place_glyph(place.kind), 1, th.accent);
+                let style = if here { th.accent } else { th.dim };
+                text(buf, x, y, place_glyph(place.kind), 1, style);
                 x += 2;
             }
             let name = fmt::ellipsize_end(&place.name, (row.right() - x - 1) as usize);
-            text(buf, x, y, &name, row.right() - x, Style::new());
+            let style = if here {
+                th.accent.add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            text(buf, x, y, &name, row.right() - x, style);
             app.hits.push((row, Hit::Go(place.path.clone())));
             y += 1;
         }
@@ -295,7 +305,6 @@ pub fn display_name(app: &App, path: &Path) -> String {
 
 fn path_bar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
-    fill(buf, area, th.chrome);
     let y = area.y;
 
     let n = app.visible.len();
@@ -471,10 +480,21 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
 }
 
-/// "key label  key label", dropping pairs that do not fit.
+/// "key label · key label", dropping pairs that do not fit.
 pub fn keys(buf: &mut Buffer, x: u16, y: u16, w: u16, pairs: &[(&str, &str)], th: &Theme) {
     keys_at(buf, x, y, w, pairs, th);
 }
+
+/// Columns `keys` takes to draw every pair.
+pub fn keys_width(pairs: &[(&str, &str)]) -> u16 {
+    let text: usize = pairs
+        .iter()
+        .map(|(k, l)| fmt::width(k) + 1 + fmt::width(l))
+        .sum();
+    (text + fmt::width(KEYS_SEP) * pairs.len().saturating_sub(1)) as u16
+}
+
+const KEYS_SEP: &str = " · ";
 
 /// `keys`, returning where each pair that fit was drawn, so it can be clicked.
 pub fn keys_at(
@@ -487,21 +507,22 @@ pub fn keys_at(
 ) -> Vec<Rect> {
     let end = x + w;
     let mut drawn = Vec::new();
-    for (key, label) in pairs {
+    for (i, (key, label)) in pairs.iter().enumerate() {
+        let sep = if i == 0 {
+            0
+        } else {
+            fmt::width(KEYS_SEP) as u16
+        };
         let need = (fmt::width(key) + 1 + fmt::width(label)) as u16;
-        if x + need > end {
+        if x + sep + need > end {
             break;
         }
+        if i > 0 {
+            x = text(buf, x, y, KEYS_SEP, sep, th.faint);
+        }
         drawn.push(Rect::new(x, y, need, 1));
-        x = text(
-            buf,
-            x,
-            y,
-            key,
-            need,
-            Style::new().add_modifier(Modifier::BOLD),
-        );
-        x = text(buf, x + 1, y, label, need, th.dim) + 2;
+        x = text(buf, x, y, key, need, Style::new());
+        x = text(buf, x + 1, y, label, need, th.dim);
     }
     drawn
 }
@@ -552,22 +573,23 @@ pub const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in file manager"
 };
 
-fn help(buf: &mut Buffer, area: Rect, cx: &mut Ctx) {
+/// A panel over `area` listing keys and what they do, in two columns when
+/// one does not fit.
+pub fn help(buf: &mut Buffer, area: Rect, rows: &[(&str, &str)], th: &Theme) {
     const GAP: u16 = 3;
-    let th = cx.th;
-    let cols: u16 = if area.height >= HELP.len() as u16 + 4 {
+    let cols: u16 = if area.height >= rows.len() as u16 + 4 {
         1
     } else {
         2
     };
-    let per_col = HELP.len().div_ceil(cols as usize);
+    let per_col = rows.len().div_ceil(cols as usize);
     // Natural widths, shrunk to fit a narrow window. Each column sizes its
     // keys on its own, so short keys leave more room for their labels.
-    let key_ws: Vec<u16> = HELP
+    let key_ws: Vec<u16> = rows
         .chunks(per_col)
         .map(|keys| keys.iter().map(|(k, _)| fmt::width(k)).max().unwrap_or(0) as u16 + 2)
         .collect();
-    let natural = HELP
+    let natural = rows
         .chunks(per_col)
         .zip(&key_ws)
         .map(|(keys, key_w)| {
@@ -590,11 +612,11 @@ fn help(buf: &mut Buffer, area: Rect, cx: &mut Ctx) {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(th.faint)
-        .title(" Keys ")
-        .title_style(Style::new().add_modifier(Modifier::BOLD))
+        .title(" keys ")
+        .title_style(th.dim)
         .render(rect, buf);
     let inner = Rect::new(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 3);
-    for (i, (key, what)) in HELP.iter().enumerate() {
+    for (i, (key, what)) in rows.iter().enumerate() {
         let (c, r) = (i / per_col, i % per_col);
         let key_w = key_ws[c].min(col_w / 2);
         let x = inner.x + c as u16 * (col_w + GAP);

@@ -30,6 +30,9 @@ pub struct Ctx<'a> {
     pub icons: Icons,
     /// The git status of the repository holding the current folder.
     pub git: Option<Arc<Status>>,
+    /// False while the selection moves fast: previews leave out pictures,
+    /// text and diffs until it stops.
+    pub settled: bool,
 }
 
 const SIDEBAR_W: u16 = 20;

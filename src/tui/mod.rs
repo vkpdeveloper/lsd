@@ -211,6 +211,10 @@ impl Tui {
                 (true, _) => Duration::ZERO,
                 (false, _) => next_tick.saturating_duration_since(now),
             };
+            let wait = match self.app.settle {
+                Some(until) => wait.min(until.saturating_duration_since(now)),
+                None => wait,
+            };
             match rx.recv_timeout(wait) {
                 Ok(msg) => dirty |= self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -230,6 +234,10 @@ impl Tui {
             if now >= next_tick {
                 dirty |= self.app.tick();
                 next_tick = now + TICK;
+            }
+            if self.app.settle.is_some_and(|until| until <= now) {
+                self.app.settle = None;
+                dirty = true;
             }
             if self.app.defer.is_some_and(|until| until <= now) {
                 self.app.defer = None;
@@ -328,6 +336,7 @@ impl Tui {
             load: &mut self.load,
             icons: self.icons,
             git: self.app.git.status(),
+            settled: self.app.settle.is_none(),
         };
         ui::draw(buf, area, &mut self.app, &mut cx);
         let post = self.pics.finish(buf);

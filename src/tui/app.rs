@@ -146,6 +146,12 @@ pub enum Hit {
 /// appear without a "Loading" flash.
 const DEFER: Duration = Duration::from_millis(60);
 
+/// Selection changes closer together than this are a held key or a fast
+/// scroll. Previews wait until it stops for this long: a big picture costs
+/// the terminal far more to decode than the list costs to draw, and while it
+/// is busy the list stops moving.
+const SETTLE: Duration = Duration::from_millis(120);
+
 pub struct App {
     pub cwd: PathBuf,
     pub list: Rc<Listing>,
@@ -203,6 +209,10 @@ pub struct App {
     pub defer: Option<Instant>,
     /// A program to give the terminal to before the next frame.
     pub handoff: Option<Handoff>,
+    /// When the selection last moved.
+    moved: Option<Instant>,
+    /// Previews wait until this instant, while the selection moves fast.
+    pub settle: Option<Instant>,
     pub git: Git,
     pub quit: bool,
     tx: Sender<Msg>,
@@ -260,6 +270,8 @@ impl App {
             osc: Vec::new(),
             defer: None,
             handoff: None,
+            moved: None,
+            settle: None,
             git: Git::new(tx.clone()),
             quit: false,
             tx,
@@ -315,7 +327,15 @@ impl App {
     // Selection
 
     pub fn select(&mut self, i: usize) {
-        self.sel = i.min(self.visible.len().saturating_sub(1));
+        let i = i.min(self.visible.len().saturating_sub(1));
+        if i != self.sel {
+            let now = Instant::now();
+            if self.moved.is_some_and(|at| now - at < SETTLE) {
+                self.settle = Some(now + SETTLE);
+            }
+            self.moved = Some(now);
+        }
+        self.sel = i;
         self.follow = true;
     }
 

@@ -565,7 +565,12 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
 
     if let Some(e) = app.current().cloned() {
         // The name sits right under the picture, which is centered above it.
-        let y = match picture(buf, cx, big, &e, false) {
+        let drawn = if cx.settled {
+            picture(buf, cx, big, &e, false)
+        } else {
+            None
+        };
+        let y = match drawn {
             Some(drawn) => drawn.bottom() + 1,
             None => big.bottom() + 1,
         };
@@ -649,7 +654,7 @@ pub fn pane(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
 /// over `area` scrolls the preview instead of the files beside it.
 fn preview(buf: &mut Buffer, area: Rect, inner: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) {
     app.previewing(&e.path);
-    let hit = if git::preview(buf, inner, app, e, cx) {
+    let hit = if cx.settled && git::preview(buf, inner, app, e, cx) {
         Hit::Diff
     } else {
         details(buf, inner, app, e, cx);
@@ -673,7 +678,7 @@ fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx)
         height: pic_h,
         ..area
     };
-    if !page(buf, cx, pic, e, true) && !scrolled_text(buf, pic, app, e, cx) {
+    if cx.settled && !page(buf, cx, pic, e, true) && !scrolled_text(buf, pic, app, e, cx) {
         picture(buf, cx, pic, e, true);
     }
 
@@ -968,7 +973,7 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         height: area.height.saturating_sub(4),
     };
     app.previewing(&e.path);
-    if !page(buf, cx, pic, e, false) {
+    if cx.settled && !page(buf, cx, pic, e, false) {
         // Over text the wheel scrolls it; elsewhere it moves between files.
         if scrolled_text(buf, pic, app, e, cx) {
             app.hits.push((pic, Hit::Text));

@@ -2,6 +2,7 @@
 //! half-block decoding, metadata and file operations. Results come back as
 //! [`Msg`]s on the same channel as input, so the UI wakes once per burst.
 
+use std::collections::hash_map;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,7 +27,14 @@ pub enum Msg {
     Half(HalfKey, Option<Grid>),
     Info(InfoKey, Info),
     Done(Done),
-    Status(PathBuf, Option<crate::git::Status>, std::time::Duration),
+    Checked(super::app::Check),
+    /// A repository's status, and whether it differs from the one before.
+    Status(
+        PathBuf,
+        Option<crate::git::Status>,
+        bool,
+        std::time::Duration,
+    ),
     Diff(super::git::DiffKey, Option<Box<super::git::DiffDoc>>),
 }
 
@@ -236,7 +244,8 @@ pub struct Loader {
     warmed: bool,
     redraw: bool,
     wanted: Vec<(u8, Job)>,
-    wanted_keys: HashMap<JobKey, u8>,
+    /// Where each job is in `wanted`.
+    wanted_keys: HashMap<JobKey, usize>,
     /// Everything queued by the last frame, with its priority.
     requested: HashMap<JobKey, u8>,
 }
@@ -351,9 +360,18 @@ impl Loader {
         None
     }
 
+    /// Asks for `job` this frame. Asked twice, it keeps the more urgent
+    /// priority.
     fn want(&mut self, prio: u8, job: Job) {
-        if self.wanted_keys.insert(job.key(), prio).is_none() {
-            self.wanted.push((prio, job));
+        match self.wanted_keys.entry(job.key()) {
+            hash_map::Entry::Occupied(at) => {
+                let old = &mut self.wanted[*at.get()].0;
+                *old = (*old).min(prio);
+            }
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(self.wanted.len());
+                self.wanted.push((prio, job));
+            }
         }
     }
 
@@ -365,6 +383,11 @@ impl Loader {
         }
         let mut wanted = std::mem::take(&mut self.wanted);
         wanted.sort_by_key(|(prio, _)| *prio);
+        self.wanted_keys.clear();
+        self.requested = wanted
+            .iter()
+            .map(|(prio, job)| (job.key(), *prio))
+            .collect();
         if let Ok(mut q) = self.shared.0.lock() {
             let jobs: VecDeque<(u8, Job)> = wanted
                 .into_iter()
@@ -373,7 +396,6 @@ impl Loader {
             q.jobs = jobs;
             self.shared.1.notify_all();
         }
-        self.requested = std::mem::take(&mut self.wanted_keys);
 
         // Keep memory bounded. Thumbnails are cheap to look up again on disk.
         if self.thumbs.len() > 20_000 {

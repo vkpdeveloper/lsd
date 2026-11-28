@@ -37,6 +37,16 @@ pub enum Transfer {
     Direct,
 }
 
+/// A picture on its way to the terminal as base64 chunks.
+pub struct Upload {
+    pub id: u32,
+    head: String,
+    /// base64, so any byte offset is a valid `str` boundary.
+    data: String,
+    /// How much of `data` is sent.
+    at: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Graphics {
     pub tmux: bool,
@@ -62,34 +72,57 @@ impl Graphics {
                 self.apc(out, &format!("{head},t=f"), &path);
             }
             Transfer::Direct => {
-                let data = B64.encode(std::fs::read(png)?);
-                self.chunked(out, &head, &data);
+                let mut up = self.upload(id, png, cols, rows)?;
+                self.send(out, &mut up, usize::MAX);
             }
         }
         Ok(())
     }
 
-    /// Frees the image and every placement of it in the terminal.
-    pub fn delete(&self, out: &mut Vec<u8>, id: u32) {
-        self.apc(out, &format!("a=d,d=I,q=2,i={id}"), "");
+    /// A Direct transmit to send a part at a time with [`Graphics::send`].
+    pub fn upload(&self, id: u32, png: &Path, cols: u16, rows: u16) -> io::Result<Upload> {
+        Ok(Upload {
+            id,
+            head: format!("a=T,U=1,f=100,q=2,i={id},c={cols},r={rows}"),
+            data: B64.encode(std::fs::read(png)?),
+            at: 0,
+        })
     }
 
-    fn chunked(&self, out: &mut Vec<u8>, head: &str, data: &str) {
+    /// Writes chunks of `up` until about `budget` bytes are out. True once it
+    /// is all sent.
+    pub fn send(&self, out: &mut Vec<u8>, up: &mut Upload, budget: usize) -> bool {
         // The protocol caps chunks at 4096 bytes of base64.
         const CHUNK: usize = 4096;
-        let mut chunks = data.as_bytes().chunks(CHUNK).peekable();
-        let mut first = true;
-        while let Some(chunk) = chunks.next() {
-            let more = u8::from(chunks.peek().is_some());
-            let keys = if first {
-                format!("{head},m={more}")
+        let mut sent = 0;
+        while up.at < up.data.len() && sent < budget {
+            let end = (up.at + CHUNK).min(up.data.len());
+            let more = u8::from(end < up.data.len());
+            let keys = if up.at == 0 {
+                format!("{},m={more}", up.head)
             } else {
                 format!("m={more}")
             };
-            // base64 is ASCII, so this never fails.
-            self.apc(out, &keys, std::str::from_utf8(chunk).unwrap_or_default());
-            first = false;
+            self.apc(out, &keys, &up.data[up.at..end]);
+            sent += end - up.at;
+            up.at = end;
         }
+        up.at == up.data.len()
+    }
+
+    /// Stops an upload. One already started is ended with an empty last
+    /// chunk, since nothing else may reach the terminal's graphics until it
+    /// ends; the terminal then fails to decode it and keeps nothing.
+    pub fn abort(&self, out: &mut Vec<u8>, up: &Upload) {
+        if up.at > 0 && up.at < up.data.len() {
+            self.apc(out, "m=0", "");
+            self.delete(out, up.id);
+        }
+    }
+
+    /// Frees the image and every placement of it in the terminal.
+    pub fn delete(&self, out: &mut Vec<u8>, id: u32) {
+        self.apc(out, &format!("a=d,d=I,q=2,i={id}"), "");
     }
 
     fn apc(&self, out: &mut Vec<u8>, keys: &str, payload: &str) {
@@ -204,6 +237,38 @@ mod tests {
         assert_eq!(fit((612, 792), (10, 5), (10, 20)), (8, 5));
         // A wide video frame.
         assert_eq!(fit((1920, 1080), (10, 5), (10, 20)), (10, 3));
+    }
+
+    #[test]
+    fn uploads_go_in_chunks_and_can_stop_partway() {
+        let g = Graphics {
+            tmux: false,
+            ids: IdMode::Truecolor,
+            transfer: Transfer::Direct,
+        };
+        let png = std::env::temp_dir().join(format!("lsd-upload-{}.png", std::process::id()));
+        std::fs::write(&png, vec![7u8; 9000]).unwrap();
+        let mut up = g.upload(5, &png, 4, 2).unwrap();
+        std::fs::remove_file(&png).unwrap();
+
+        let mut out = Vec::new();
+        assert!(!g.send(&mut out, &mut up, 1));
+        let first = String::from_utf8(out).unwrap();
+        assert!(first.starts_with("\x1b_Ga=T,U=1,f=100,q=2,i=5,c=4,r=2,m=1;"));
+        assert_eq!(first.matches("\x1b_G").count(), 1);
+
+        let mut out = Vec::new();
+        g.abort(&mut out, &up);
+        assert_eq!(out, b"\x1b_Gm=0;\x1b\\\x1b_Ga=d,d=I,q=2,i=5;\x1b\\");
+
+        let mut out = Vec::new();
+        assert!(g.send(&mut out, &mut up, usize::MAX));
+        let rest = String::from_utf8(out).unwrap();
+        assert!(rest.starts_with("\x1b_Gm=1;") && rest.contains("\x1b_Gm=0;"));
+        // Nothing left to stop.
+        let mut out = Vec::new();
+        g.abort(&mut out, &up);
+        assert!(out.is_empty());
     }
 
     #[test]

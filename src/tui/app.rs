@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -17,6 +17,7 @@ use super::menu::Menu;
 use super::table::{self, Table};
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
+use crate::git::Stamp;
 use crate::places::{self, Place};
 use crate::{doc, editor, fsops, leaf};
 
@@ -142,6 +143,19 @@ pub enum Hit {
     Background,
 }
 
+/// What the background check in `App::tick` found.
+pub struct Check {
+    cwd: PathBuf,
+    free: Option<u64>,
+    mtime: Option<SystemTime>,
+    /// The nearest folder that still exists, when `cwd` is gone.
+    gone: Option<PathBuf>,
+    /// The selected file changed on disk.
+    edited: bool,
+    /// The repository's stamp, and its root.
+    stamp: Option<(Stamp, PathBuf)>,
+}
+
 /// How long to hold the old frame while a folder loads, so fast folders
 /// appear without a "Loading" flash.
 const DEFER: Duration = Duration::from_millis(60);
@@ -213,6 +227,8 @@ pub struct App {
     moved: Option<Instant>,
     /// Previews wait until this instant, while the selection moves fast.
     pub settle: Option<Instant>,
+    /// A `tick` check is running.
+    checking: bool,
     pub git: Git,
     pub quit: bool,
     tx: Sender<Msg>,
@@ -272,6 +288,7 @@ impl App {
             handoff: None,
             moved: None,
             settle: None,
+            checking: false,
             git: Git::new(tx.clone()),
             quit: false,
             tx,
@@ -555,8 +572,9 @@ impl App {
         self.scroll = 0;
         self.follow = true;
         self.pending = self.memory.get(&self.cwd).cloned();
-        self.free = places::free_space(&self.cwd);
         self.git.enter(&self.cwd);
+        // Free space follows from the next check, off this thread.
+        self.tick();
         match self.dirs.get(&self.cwd).cloned() {
             Some(list) => {
                 let fresh = modified(&self.cwd) == list.mtime;
@@ -651,31 +669,68 @@ impl App {
         self.visible = visible(&self.list.entries, self.hidden, &self.filter);
     }
 
-    /// Once a second: reload when the folder changed, leave it if it is gone.
-    pub fn tick(&mut self) -> bool {
-        let free = places::free_space(&self.cwd);
-        let changed = free != self.free;
-        self.free = free;
+    /// Once a second: looks on a background thread for changes to the
+    /// folder, the selected file and the repository, and for free space. A
+    /// slow or stuck disk then never stops the browser; at most one check
+    /// runs at a time.
+    pub fn tick(&mut self) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let cwd = self.cwd.clone();
+        let file = self
+            .current()
+            .filter(|e| !e.is_dir)
+            .map(|e| (e.path.clone(), e.modified, e.size));
+        let repo = self.git.repo().cloned();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            // A file edited in place leaves its folder's date alone, so the
+            // selected one is checked too: its preview and diff should follow.
+            let edited = file.is_some_and(|(path, modified, size)| {
+                std::fs::metadata(path)
+                    .is_ok_and(|m| m.modified().ok() != modified || m.len() != size)
+            });
+            let gone = (!cwd.is_dir()).then(|| {
+                let mut dir = cwd.clone();
+                while !dir.is_dir() && dir.pop() {}
+                dir
+            });
+            let check = Check {
+                free: places::free_space(&cwd),
+                mtime: modified(&cwd),
+                stamp: repo.map(|r| (r.stamp(), r.root)),
+                cwd,
+                gone,
+                edited,
+            };
+            let _ = tx.send(Msg::Checked(check));
+        });
+    }
+
+    /// Acts on what `tick` found. True when the screen changed.
+    pub fn on_check(&mut self, check: Check) -> bool {
+        self.checking = false;
+        if check.cwd != self.cwd {
+            // Moved on since; the next tick looks at the new folder.
+            return false;
+        }
+        let changed = check.free != self.free;
+        self.free = check.free;
         if self.is_loading() || self.error.is_some() {
             return changed;
         }
-        if !self.cwd.is_dir() {
-            let mut dir = self.cwd.clone();
-            while !dir.is_dir() && dir.pop() {}
+        if let Some(dir) = check.gone {
             self.enter(dir);
             return true;
         }
-        // A file edited in place leaves its folder's date alone, so the
-        // selected one is checked too: its preview and diff should follow.
-        let edited = self.current().is_some_and(|e| {
-            !e.is_dir
-                && std::fs::metadata(&e.path)
-                    .is_ok_and(|m| m.modified().ok() != e.modified || m.len() != e.size)
-        });
-        if edited || modified(&self.cwd) != self.list.mtime {
+        if check.edited || check.mtime != self.list.mtime {
             self.load(self.cwd.clone());
         }
-        self.git.refresh(false);
+        if let Some((stamp, root)) = check.stamp {
+            self.git.on_stamp(&root, stamp);
+        }
         changed
     }
 
@@ -1131,7 +1186,7 @@ pub fn follow(scroll: usize, sel_row: usize, page: usize, total: usize) -> usize
     scroll
 }
 
-fn modified(path: &Path) -> Option<std::time::SystemTime> {
+fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 

@@ -117,10 +117,27 @@ impl Git {
     /// Reads the status again when the repository changed since the last
     /// read, or always with `force` (the folder was reloaded).
     pub fn refresh(&mut self, force: bool) {
+        if let Some(stamp) = self.repo.as_ref().map(Repo::stamp) {
+            self.ask(stamp, force);
+        }
+    }
+
+    pub fn repo(&self) -> Option<&Repo> {
+        self.repo.as_ref()
+    }
+
+    /// The stamp of `root` read on another thread: reads the status again if
+    /// it moved, and `root` is still the current repository.
+    pub fn on_stamp(&mut self, root: &Path, stamp: Stamp) {
+        if self.repo.as_ref().is_some_and(|r| r.root == root) {
+            self.ask(stamp, false);
+        }
+    }
+
+    fn ask(&mut self, stamp: Stamp, force: bool) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let stamp = repo.stamp();
         let known = self.statuses.contains_key(&repo.root);
         if known && !force && self.stamps.get(&repo.root) == Some(&stamp) {
             return;
@@ -132,20 +149,28 @@ impl Git {
         self.loading.insert(repo.root.clone(), false);
         self.stamps.insert(repo.root.clone(), stamp);
         let tx = self.tx.clone();
+        let old = self.statuses.get(&repo.root).cloned().flatten();
         std::thread::spawn(move || {
             let started = Instant::now();
             let status = Status::load(&repo);
-            let _ = tx.send(Msg::Status(repo.root, status, started.elapsed()));
+            // Compared here: in a big repository it is a lot of paths.
+            let changed = status.as_ref() != old.as_deref();
+            let _ = tx.send(Msg::Status(repo.root, status, changed, started.elapsed()));
         });
     }
 
-    pub fn on_status(&mut self, root: PathBuf, status: Option<Status>, took: Duration) {
+    pub fn on_status(
+        &mut self,
+        root: PathBuf,
+        status: Option<Status>,
+        changed: bool,
+        took: Duration,
+    ) {
         self.timings
             .push(format!("status of {}: {:.1} ms", root.display(), ms(took)));
         let again = self.loading.remove(&root).unwrap_or(false);
-        let status = status.map(Arc::new);
-        let old = self.statuses.insert(root, status.clone());
-        if old.flatten() != status {
+        let old = self.statuses.insert(root, status.map(Arc::new));
+        if changed || old.is_none() {
             // HEAD may have moved, which changes every diff.
             self.diffs.clear();
         }

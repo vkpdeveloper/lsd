@@ -2,14 +2,16 @@
 //!
 //! - kitty: Unicode placeholders are ordinary cells, so ratatui's diff moves
 //!   and clears them for free. Images are transmitted once, before the frame
-//!   that first shows them.
+//!   that first shows them. Over SSH the picture itself crosses the
+//!   connection, so it goes a few chunks at a time between frames instead,
+//!   and stops when it leaves the screen.
 //! - iTerm2: images sit on top of the text. Their cells are marked `Skip` so
 //!   ratatui never paints over them, and an image is only sent again when it
 //!   moves, changes, or was covered. When it goes away, its cells differ from
 //!   the `Skip` cells of the previous frame, so ratatui repaints them.
 //! - Text: colored half blocks, decoded on a worker thread.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use ratatui::buffer::{Buffer, CellDiffOption};
@@ -19,7 +21,7 @@ use ratatui::style::{Color, Modifier};
 use super::work::Loader;
 use crate::halfblock;
 use crate::iterm;
-use crate::kitty::{self, Graphics, IdMode};
+use crate::kitty::{self, Graphics, IdMode, Transfer, Upload};
 use crate::term::{Protocol, Term};
 use crate::thumb::{self, Thumb};
 
@@ -38,6 +40,11 @@ pub struct Pics {
     sent: HashSet<u32>,
     /// kitty transmits for the next frame.
     pre: Vec<u8>,
+    /// Direct kitty transmits still going out, oldest first. Only the first
+    /// can be partly sent.
+    uploads: VecDeque<Upload>,
+    /// kitty ids placed while drawing this frame.
+    drawn: HashSet<u32>,
     /// iTerm2 images on screen after the last frame, and whether all of each is
     /// visible.
     shown: Vec<(Placed, bool)>,
@@ -53,6 +60,8 @@ impl Pics {
             truecolor: term.truecolor,
             sent: HashSet::new(),
             pre: Vec::new(),
+            uploads: VecDeque::new(),
+            drawn: HashSet::new(),
             shown: Vec::new(),
             placed: Vec::new(),
         }
@@ -148,10 +157,17 @@ impl Pics {
     ) -> Option<()> {
         let id = g.image_id((&thumb.path, rect.width, rect.height));
         if !self.sent.contains(&id) {
-            g.transmit(&mut self.pre, id, &thumb.path, rect.width, rect.height)
-                .ok()?;
+            match g.transfer {
+                Transfer::File => g
+                    .transmit(&mut self.pre, id, &thumb.path, rect.width, rect.height)
+                    .ok()?,
+                Transfer::Direct => self
+                    .uploads
+                    .push_back(g.upload(id, &thumb.path, rect.width, rect.height).ok()?),
+            }
             self.sent.insert(id);
         }
+        self.drawn.insert(id);
         let fg = match g.ids {
             IdMode::Truecolor => {
                 let (r, gr, b) = Graphics::fg_rgb(id);
@@ -202,9 +218,21 @@ impl Pics {
         std::mem::take(&mut self.pre)
     }
 
-    /// Settles iTerm2 images once the whole frame is drawn, and returns the
-    /// escapes to write after the frame's text.
+    /// Settles images once the whole frame is drawn, and returns the escapes
+    /// to write after the frame's text.
     pub fn finish(&mut self, buf: &mut Buffer) -> Vec<u8> {
+        if let Protocol::Kitty(g) = self.protocol {
+            // Uploads for pictures this frame no longer shows are dropped.
+            let drawn = std::mem::take(&mut self.drawn);
+            for up in std::mem::take(&mut self.uploads) {
+                if drawn.contains(&up.id) {
+                    self.uploads.push_back(up);
+                } else {
+                    g.abort(&mut self.pre, &up);
+                    self.sent.remove(&up.id);
+                }
+            }
+        }
         let Protocol::Iterm { tmux } = self.protocol else {
             return Vec::new();
         };
@@ -259,6 +287,40 @@ impl Pics {
         out
     }
 
+    /// True while a picture is still going out with [`Pics::pump`].
+    pub fn uploading(&self) -> bool {
+        !self.uploads.is_empty()
+    }
+
+    /// About `budget` more bytes of the pictures going out.
+    pub fn pump(&mut self, budget: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let Protocol::Kitty(g) = self.protocol else {
+            return out;
+        };
+        while let Some(up) = self.uploads.front_mut() {
+            let left = budget.saturating_sub(out.len());
+            if left == 0 || !g.send(&mut out, up, left) {
+                break;
+            }
+            self.uploads.pop_front();
+        }
+        out
+    }
+
+    /// Stops every picture still going out, before another program gets the
+    /// terminal or lsd quits.
+    pub fn halt(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if let Protocol::Kitty(g) = self.protocol {
+            for up in self.uploads.drain(..) {
+                g.abort(&mut out, &up);
+                self.sent.remove(&up.id);
+            }
+        }
+        out
+    }
+
     /// Another program cleared the terminal's images (Leaf deletes every kitty
     /// image when it quits), so each one is sent again when next shown.
     pub fn forget(&mut self) {
@@ -268,7 +330,7 @@ impl Pics {
 
     /// Frees every kitty image we sent.
     pub fn cleanup(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = self.halt();
         if let Protocol::Kitty(g) = self.protocol {
             for id in self.sent.drain() {
                 g.delete(&mut out, id);

@@ -200,6 +200,10 @@ struct Tui {
 
 const TICK: Duration = Duration::from_secs(1);
 
+/// Bytes of a picture upload written between two looks at the input. Small
+/// enough that a key pressed meanwhile is drawn soon over a slow connection.
+const UPLOAD_STEP: usize = 32 << 10;
+
 impl Tui {
     fn run(&mut self, terminal: &mut Terminal<Backend>, rx: Receiver<Msg>) -> anyhow::Result<()> {
         let mut dirty = true;
@@ -214,6 +218,11 @@ impl Tui {
             let wait = match self.app.settle {
                 Some(until) => wait.min(until.saturating_duration_since(now)),
                 None => wait,
+            };
+            let wait = if self.pics.uploading() {
+                Duration::ZERO
+            } else {
+                wait
             };
             match rx.recv_timeout(wait) {
                 Ok(msg) => dirty |= self.handle(msg),
@@ -232,7 +241,7 @@ impl Tui {
             }
             let now = Instant::now();
             if now >= next_tick {
-                dirty |= self.app.tick();
+                self.app.tick();
                 next_tick = now + TICK;
             }
             if self.app.settle.is_some_and(|until| until <= now) {
@@ -246,6 +255,12 @@ impl Tui {
                 self.draw(terminal)?;
                 dirty = false;
             }
+            if self.pics.uploading() {
+                let part = self.pics.pump(UPLOAD_STEP);
+                let out = terminal.backend_mut();
+                out.write_all(&part)?;
+                out.flush()?;
+            }
         }
         Ok(())
     }
@@ -256,6 +271,7 @@ impl Tui {
     /// fills, so anything left over would show through its pages.
     fn hand_off(&mut self, terminal: &mut Terminal<Backend>, handoff: Handoff) -> io::Result<()> {
         self.input.pause();
+        terminal.backend_mut().write_all(&self.pics.halt())?;
         terminal.clear()?;
         execute!(terminal.backend_mut(), DisableMouseCapture, cursor::Show)?;
         disable_raw_mode()?;
@@ -295,12 +311,13 @@ impl Tui {
                 self.app.on_dir(path, result);
                 true
             }
+            Msg::Checked(check) => self.app.on_check(check),
             Msg::Done(done) => {
                 self.app.on_done(done);
                 true
             }
-            Msg::Status(root, status, took) => {
-                self.app.git.on_status(root, status, took);
+            Msg::Status(root, status, changed, took) => {
+                self.app.git.on_status(root, status, changed, took);
                 true
             }
             Msg::Diff(key, doc) => {

@@ -447,6 +447,7 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (None, Char('S'), false) => app.reverse_sort(),
         (Some('z'), Char('p'), _) => app.preview = !app.preview,
         (Some('z'), Char('v'), _) => app.toggle_values(),
+        (Some('z'), Char('m'), _) => app.toggle_mouse(),
         (Some('z'), Char('s'), _) => app.sidebar = !app.sidebar,
         (Some('z'), Char(c @ ('i' | 'l' | 'c' | 'g')), _) => {
             app.view = match c {
@@ -658,6 +659,11 @@ fn quick_look(app: &mut App, k: KeyEvent) {
 }
 
 fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
+    // With capture off the terminal sends none, but a sequence can still be
+    // typed or pasted in.
+    if !app.mouse {
+        return false;
+    }
     if let Mode::Table(t) = &mut app.mode {
         t.mouse(m);
         return true;
@@ -670,9 +676,14 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         .find(|(rect, _)| rect.contains(pos))
         .map(|(_, hit)| hit.clone());
     match m.kind {
-        MouseEventKind::Down(MouseButton::Left) => {
+        MouseEventKind::Down(button @ (MouseButton::Left | MouseButton::Right)) => {
             app.status = None;
             app.keys = Pending::default();
+            // A key hint does what its key does, in whatever mode drew it.
+            if let Some(Hit::Key(code)) = hit {
+                key(app, KeyEvent::new(code, KeyModifiers::NONE));
+                return true;
+            }
             match app.mode {
                 Mode::Help | Mode::Confirm(_) => {
                     app.mode = Mode::Normal;
@@ -685,6 +696,19 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 _ => {}
             }
             let Some(hit) = hit else { return true };
+            // Right click, or a click with Shift or Ctrl, marks without
+            // opening anything.
+            if button == MouseButton::Right
+                || m.modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL)
+            {
+                clicks.last = None;
+                if let Hit::Item(i) = hit {
+                    app.select(i);
+                    toggle_mark_here(app);
+                }
+                return true;
+            }
             let now = Instant::now();
             let double = clicks
                 .last
@@ -696,8 +720,16 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = m.kind == MouseEventKind::ScrollUp;
-            if matches!(app.mode, Mode::Diff { .. }) {
+            // Nothing behind a prompt or the help moves.
+            if matches!(app.mode, Mode::Help | Mode::Confirm(_) | Mode::Rename(_)) {
+                return false;
+            }
+            if matches!(app.mode, Mode::Diff { .. }) || hit == Some(Hit::Diff) {
                 app.git.view.scroll(if up { -3 } else { 3 });
+                return true;
+            }
+            if hit == Some(Hit::Text) {
+                app.scroll_text(if up { -3 } else { 3 });
                 return true;
             }
             let quick_look = matches!(app.mode, Mode::QuickLook);
@@ -710,6 +742,15 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Marks or unmarks the selection, which stays put, unlike `m`.
+fn toggle_mark_here(app: &mut App) {
+    if let Some(path) = app.current().map(|e| e.path.clone())
+        && !app.marks.remove(&path)
+    {
+        app.marks.insert(path);
     }
 }
 
@@ -739,6 +780,9 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         }
         Hit::Filter => app.mode = Mode::Filter,
         Hit::Sort(key) => app.sort_by(key),
+        // A click puts the keys in the diff; a double click goes full screen.
+        Hit::Diff => git::focus(app, double),
+        Hit::Text | Hit::Key(_) => {}
     }
 }
 
@@ -991,5 +1035,80 @@ mod tests {
         assert_eq!(start("report-2026"), 7);
         assert_eq!(start("a.."), 1);
         assert_eq!(start(""), 0);
+    }
+
+    /// One mouse event over a single clickable region, or over nothing.
+    fn mouse_on(app: &mut App, kind: MouseEventKind, mods: KeyModifiers, hit: Option<Hit>) {
+        app.hits = hit
+            .map(|h| (ratatui::layout::Rect::new(0, 0, 10, 1), h))
+            .into_iter()
+            .collect();
+        let m = MouseEvent {
+            kind,
+            column: 1,
+            row: 0,
+            modifiers: mods,
+        };
+        mouse(app, &mut Clicks::default(), m);
+    }
+
+    const LEFT: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+    const NONE: KeyModifiers = KeyModifiers::NONE;
+
+    #[test]
+    fn zm_turns_the_mouse_off_and_on() {
+        let mut app = app(ABC);
+        press(&mut app, "zm");
+        assert!(!app.mouse);
+        assert_eq!(app.status.as_ref().unwrap().text, "Mouse off");
+        mouse_on(&mut app, LEFT, NONE, Some(Hit::Item(3)));
+        assert_eq!(app.sel, 0, "clicks are ignored while off");
+        press(&mut app, "zm");
+        assert_eq!(app.status.as_ref().unwrap().text, "Mouse on");
+        mouse_on(&mut app, LEFT, NONE, Some(Hit::Item(3)));
+        assert_eq!(app.sel, 3);
+    }
+
+    #[test]
+    fn wheel_scrolls_what_is_under_it() {
+        let mut app = app(ABC);
+        let a = Path::new(DIR).join("a");
+        for _ in 0..2 {
+            mouse_on(&mut app, MouseEventKind::ScrollDown, NONE, Some(Hit::Text));
+        }
+        mouse_on(&mut app, MouseEventKind::ScrollUp, NONE, Some(Hit::Text));
+        assert_eq!(app.text_top(&a), 3);
+        assert_eq!((app.sel, app.scroll), (0, 0), "the files stay put");
+        // Back on a file after the preview showed another, it starts at the top.
+        app.previewing(&Path::new(DIR).join("b"));
+        app.previewing(&a);
+        assert_eq!(app.text_top(&a), 0);
+        mouse_on(&mut app, MouseEventKind::ScrollDown, NONE, None);
+        assert_eq!(app.scroll, 3, "elsewhere the list scrolls");
+    }
+
+    #[test]
+    fn right_and_modified_clicks_mark() {
+        let mut app = app(ABC);
+        let right = MouseEventKind::Down(MouseButton::Right);
+        mouse_on(&mut app, right, NONE, Some(Hit::Item(2)));
+        mouse_on(&mut app, LEFT, KeyModifiers::CONTROL, Some(Hit::Item(4)));
+        assert_eq!(names(&app.targets()), ["c", "e"]);
+        assert_eq!(app.sel, 4, "the selection stays on the clicked item");
+        mouse_on(&mut app, LEFT, KeyModifiers::SHIFT, Some(Hit::Item(2)));
+        assert_eq!(names(&app.targets()), ["e"]);
+    }
+
+    #[test]
+    fn key_hints_can_be_clicked() {
+        let mut app = app(ABC);
+        press(&mut app, "D");
+        assert!(matches!(app.mode, Mode::Confirm(_)));
+        mouse_on(&mut app, LEFT, NONE, Some(Hit::Key(KeyCode::Char('n'))));
+        assert!(matches!(app.mode, Mode::Normal));
+        press(&mut app, " ");
+        assert!(matches!(app.mode, Mode::QuickLook));
+        mouse_on(&mut app, LEFT, NONE, Some(Hit::Key(KeyCode::Esc)));
+        assert!(matches!(app.mode, Mode::Normal));
     }
 }

@@ -21,6 +21,8 @@ Quick Look and file operations.
   the network. Until the picture is ready, or with no browser, you see the
   source.
 - Icons, list, columns and gallery views, Finder-style dates, sizes and kinds.
+- Mouse support: click, double click, right click to mark, and scrolling
+  the files or the preview. Press `zm` to turn it off and select text instead.
 - Git aware: changed files are marked, and the preview pane shows a changed
   file's diff.
 - Matches your terminal's colors on its own, light or dark.
@@ -129,13 +131,16 @@ list inside lsd.
 | `zt` `zz` `zb`, `Ctrl-e` `Ctrl-y` | Scroll |
 | `zh` `.` | Hidden files |
 | `zv` | Values in `.env` files |
+| `zm` | Mouse on or off. Off, the terminal selects text as usual |
 | `zp` `zs` | Preview pane, sidebar |
 | `s` `S` | Sort by, reverse |
 | `O` | Show in Finder |
 | `:cd path`, `:12` | Go to a folder, to item 12 |
 | `q` `ZZ` `:q` | Quit |
 
-The mouse works too: click, double click, scroll, and click the toolbar.
+The mouse works too. Click to select, double click to open, and click the
+toolbar, sidebar, path and prompts. Right click, Shift-click or Ctrl-click
+marks. The wheel scrolls whatever is under it, the files or the preview.
 
 ## Git
 

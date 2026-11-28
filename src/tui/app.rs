@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
 use super::git::Git;
@@ -118,6 +119,12 @@ pub enum Hit {
     View(View),
     Filter,
     Sort(SortKey),
+    /// A text preview: the wheel scrolls it.
+    Text,
+    /// A diff in the preview pane: the wheel scrolls it, a click focuses it.
+    Diff,
+    /// A key hint: a click presses the key.
+    Key(KeyCode),
 }
 
 /// How long to hold the old frame while a folder loads, so fast folders
@@ -163,6 +170,10 @@ pub struct App {
     pub error: Option<String>,
     pub status: Option<Status>,
     pub preview: bool,
+    /// The file whose text preview the wheel scrolled, and how many lines.
+    text_top: (PathBuf, usize),
+    /// Mouse capture. Off, the terminal selects text itself.
+    pub mouse: bool,
     pub sidebar: bool,
     pub favorites: Vec<Place>,
     pub locations: Vec<Place>,
@@ -222,6 +233,8 @@ impl App {
             error: None,
             status: None,
             preview: true,
+            text_top: (PathBuf::new(), 0),
+            mouse: true,
             sidebar: true,
             favorites: places::favorites().into_iter().map(canon).collect(),
             locations: places::locations().into_iter().map(canon).collect(),
@@ -645,6 +658,42 @@ impl App {
         } else {
             "Hiding .env values"
         });
+    }
+
+    pub fn toggle_mouse(&mut self) {
+        self.mouse = !self.mouse;
+        self.say(if self.mouse { "Mouse on" } else { "Mouse off" });
+    }
+
+    /// Notes the file a preview shows, so that coming back to a file shows
+    /// its top again.
+    pub fn previewing(&mut self, path: &Path) {
+        if self.text_top.0 != path {
+            self.text_top = (path.to_path_buf(), 0);
+        }
+    }
+
+    /// How many lines the text preview of `path` is scrolled.
+    pub fn text_top(&self, path: &Path) -> usize {
+        if self.text_top.0 == path {
+            self.text_top.1
+        } else {
+            0
+        }
+    }
+
+    pub fn set_text_top(&mut self, path: &Path, top: usize) {
+        if self.text_top(path) != top {
+            self.text_top = (path.to_path_buf(), top);
+        }
+    }
+
+    /// Scrolls the selected file's text preview. Drawing keeps it in range.
+    pub fn scroll_text(&mut self, by: isize) {
+        if let Some(path) = self.current().map(|e| e.path.clone()) {
+            let top = self.text_top(&path).saturating_add_signed(by);
+            self.set_text_top(&path, top);
+        }
     }
 
     pub fn toggle_hidden(&mut self) {

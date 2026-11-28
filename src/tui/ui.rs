@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Margin, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
@@ -359,7 +360,7 @@ fn path_bar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
 }
 
-fn hints(buf: &mut Buffer, area: Rect, app: &App, cx: &mut Ctx) {
+fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
     let (x, y) = (area.x + 2, area.y);
     let mut w = area.width.saturating_sub(4);
@@ -386,7 +387,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &App, cx: &mut Ctx) {
                 w,
                 Style::new(),
             );
-            keys(
+            let drawn = keys_at(
                 buf,
                 x,
                 y,
@@ -394,6 +395,9 @@ fn hints(buf: &mut Buffer, area: Rect, app: &App, cx: &mut Ctx) {
                 &[("y", "Move"), ("n", "Cancel")],
                 th,
             );
+            for (rect, c) in drawn.into_iter().zip(['y', 'n']) {
+                app.hits.push((rect, Hit::Key(KeyCode::Char(c))));
+            }
         }
         Mode::Visual(_) => {
             let selected = format!("{} selected  ", app.marks.len());
@@ -464,13 +468,27 @@ fn hints(buf: &mut Buffer, area: Rect, app: &App, cx: &mut Ctx) {
 }
 
 /// "key label  key label", dropping pairs that do not fit.
-pub fn keys(buf: &mut Buffer, mut x: u16, y: u16, w: u16, pairs: &[(&str, &str)], th: &Theme) {
+pub fn keys(buf: &mut Buffer, x: u16, y: u16, w: u16, pairs: &[(&str, &str)], th: &Theme) {
+    keys_at(buf, x, y, w, pairs, th);
+}
+
+/// `keys`, returning where each pair that fit was drawn, so it can be clicked.
+pub fn keys_at(
+    buf: &mut Buffer,
+    mut x: u16,
+    y: u16,
+    w: u16,
+    pairs: &[(&str, &str)],
+    th: &Theme,
+) -> Vec<Rect> {
     let end = x + w;
+    let mut drawn = Vec::new();
     for (key, label) in pairs {
         let need = (fmt::width(key) + 1 + fmt::width(label)) as u16;
         if x + need > end {
             break;
         }
+        drawn.push(Rect::new(x, y, need, 1));
         x = text(
             buf,
             x,
@@ -481,6 +499,7 @@ pub fn keys(buf: &mut Buffer, mut x: u16, y: u16, w: u16, pairs: &[(&str, &str)]
         );
         x = text(buf, x + 1, y, label, need, th.dim) + 2;
     }
+    drawn
 }
 
 const HELP: &[(&str, &str)] = &[
@@ -514,6 +533,7 @@ const HELP: &[(&str, &str)] = &[
     ("zt  zz  zb", "Scroll top, mid, bottom"),
     ("zh  .", "Hidden files"),
     ("zv", ".env values"),
+    ("zm", "Mouse"),
     ("zp  zs", "Preview pane, sidebar"),
     ("s  S", "Sort by, reverse"),
     ("O", REVEAL),

@@ -3,6 +3,7 @@
 //! plus about a page ahead.
 
 use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
@@ -11,7 +12,7 @@ use super::app::{self, App, Hit, Mode};
 use super::git;
 use super::theme::Theme;
 use super::ui::{
-    Ctx, centered, fill, glyph, glyph_in, keys, rename_field, text, text_right, vline,
+    Ctx, centered, fill, glyph, glyph_in, keys_at, rename_field, text, text_right, vline,
 };
 use super::work::{Lookup, PRIO_PREVIEW, PRIO_VISIBLE};
 use crate::doc::Line;
@@ -470,9 +471,7 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             width: child.width.saturating_sub(4),
             height: child.height.saturating_sub(1),
         };
-        if !git::preview(buf, inner, app, &e, cx) {
-            details(buf, inner, &e, cx);
-        }
+        preview(buf, child, inner, app, &e, cx);
     }
 }
 
@@ -642,13 +641,24 @@ pub fn pane(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         width: area.width.saturating_sub(5),
         height: area.height.saturating_sub(1),
     };
-    if !git::preview(buf, inner, app, &e, cx) {
-        details(buf, inner, &e, cx);
-    }
+    preview(buf, area, inner, app, &e, cx);
+}
+
+/// The selected file's diff, else its details, in `inner`. The wheel anywhere
+/// over `area` scrolls the preview instead of the files beside it.
+fn preview(buf: &mut Buffer, area: Rect, inner: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) {
+    app.previewing(&e.path);
+    let hit = if git::preview(buf, inner, app, e, cx) {
+        Hit::Diff
+    } else {
+        details(buf, inner, app, e, cx);
+        Hit::Text
+    };
+    app.hits.push((area, hit));
 }
 
 /// Picture, name, "Kind - Size", then Information, like Finder's preview pane.
-fn details(buf: &mut Buffer, area: Rect, e: &Entry, cx: &mut Ctx) {
+fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) {
     let th = cx.th;
     if area.width < 8 || area.height < 4 {
         return;
@@ -662,13 +672,8 @@ fn details(buf: &mut Buffer, area: Rect, e: &Entry, cx: &mut Ctx) {
         height: pic_h,
         ..area
     };
-    if !page(buf, cx, pic, e, true) {
-        match cx.load.text(e, pic.width, pic.height) {
-            Some(lines) => draw_lines(buf, pic, &lines),
-            None => {
-                picture(buf, cx, pic, e, true);
-            }
-        }
+    if !page(buf, cx, pic, e, true) && !scrolled_text(buf, pic, app, e, cx) {
+        picture(buf, cx, pic, e, true);
     }
 
     let mut y = area.y + pic_h + 1;
@@ -762,6 +767,22 @@ fn details(buf: &mut Buffer, area: Rect, e: &Entry, cx: &mut Ctx) {
         );
         y += 1;
     }
+}
+
+/// A text file from where the wheel left it. False when it is not text.
+fn scrolled_text(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) -> bool {
+    let top = app.text_top(&e.path);
+    let rows = area
+        .height
+        .saturating_add(top.min(u16::MAX as usize) as u16);
+    let Some(lines) = cx.load.text(e, area.width, rows) else {
+        return false;
+    };
+    // Past the end, the last screenful stays.
+    let top = top.min(lines.len().saturating_sub(area.height as usize));
+    app.set_text_top(&e.path, top);
+    draw_lines(buf, area, &lines[top..]);
+    true
 }
 
 /// Styled lines from the top of `area`, cut at its edges.
@@ -929,7 +950,7 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         .map(|(k, l)| (fmt::width(k) + fmt::width(l) + 3) as u16)
         .sum::<u16>()
         - 2;
-    keys(
+    let drawn = keys_at(
         buf,
         area.x + area.width.saturating_sub(w) / 2,
         foot.y,
@@ -937,6 +958,12 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         &pairs,
         th,
     );
+    let presses = [None, Some(KeyCode::Enter), Some(KeyCode::Esc)];
+    for (rect, press) in drawn.into_iter().zip(presses) {
+        if let Some(code) = press {
+            app.hits.push((rect, Hit::Key(code)));
+        }
+    }
 
     let pic = Rect {
         x: area.x + 2,
@@ -944,12 +971,13 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
         width: area.width.saturating_sub(4),
         height: area.height.saturating_sub(4),
     };
+    app.previewing(&e.path);
     if !page(buf, cx, pic, e, false) {
-        match cx.load.text(e, pic.width, pic.height) {
-            Some(lines) => draw_lines(buf, pic, &lines),
-            None => {
-                picture(buf, cx, pic, e, false);
-            }
+        // Over text the wheel scrolls it; elsewhere it moves between files.
+        if scrolled_text(buf, pic, app, e, cx) {
+            app.hits.push((pic, Hit::Text));
+        } else {
+            picture(buf, cx, pic, e, false);
         }
     }
     // Neighbours first, so arrowing through a folder feels instant.

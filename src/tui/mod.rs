@@ -79,6 +79,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         theme,
         icons: Icons::resolve(None),
         clicks: input::Clicks::default(),
+        mouse: true,
         area: Rect::default(),
         frames: Vec::new(),
     };
@@ -188,6 +189,8 @@ struct Tui {
     theme: Theme,
     icons: Icons,
     clicks: input::Clicks,
+    /// Whether the terminal was last told to capture the mouse.
+    mouse: bool,
     /// Size of the last frame, to notice resizes.
     area: Rect,
     /// Time to build each frame, and to build and write it.
@@ -254,12 +257,10 @@ impl Tui {
         disable_raw_mode()?;
         let result = leaf::open(reader, path);
         enable_raw_mode()?;
-        execute!(
-            terminal.backend_mut(),
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            cursor::Hide
-        )?;
+        execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
+        if self.app.mouse {
+            execute!(terminal.backend_mut(), EnableMouseCapture)?;
+        }
         terminal.clear()?;
         self.pics.forget();
         self.input.resume();
@@ -328,6 +329,14 @@ impl Tui {
         let built = started.elapsed();
 
         let out = terminal.backend_mut();
+        if self.mouse != self.app.mouse {
+            self.mouse = self.app.mouse;
+            if self.mouse {
+                execute!(out, EnableMouseCapture)?;
+            } else {
+                execute!(out, DisableMouseCapture)?;
+            }
+        }
         out.write_all(&std::mem::take(&mut self.app.osc))?;
         out.write_all(&self.pics.take_pre())?;
         terminal.flush()?;

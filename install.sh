@@ -27,6 +27,10 @@ RAW="https://raw.githubusercontent.com/vkpdeveloper/lsd/main"
 LEAF_INSTALLER="https://leaf.dipxsy.app"
 INSTALL_DIR="${LSD_INSTALL_DIR:-$HOME/.local/bin}"
 LOGO_ROWS=6
+# Through tmux the logo is drawn in a box of cells, LOGO_ROWS high, with an
+# image id of its own: high byte 76, low byte 208.
+LOGO_COLS=18
+LOGO_ID=1275068624
 
 # Set by style(): LIVE when someone is watching a terminal, then the colors.
 LIVE="" BOLD="" DIM="" GREEN="" YELLOW="" RED="" ACCENT="" RESET=""
@@ -160,10 +164,23 @@ download_line() {
 
 leaf_line() { printf 'Installing Leaf'; }
 
-# The picture protocol lsd would use here: kitty (kitty, Ghostty) or iterm
-# (iTerm2, WezTerm). None in tmux, which drops pictures unless set up for them.
+# The picture protocol lsd would use here: kitty (kitty, Ghostty, Rex) or
+# iterm (iTerm2, WezTerm). In tmux, tmux_kitty when the pane may pass
+# pictures through to a terminal that speaks kitty's, and none otherwise.
 picture_protocol() {
-  [ -z "${TMUX:-}" ] || return 0
+  if [ -n "${TMUX:-}" ]; then
+    has tmux || return 0
+    # The terminal tmux runs in, by name and by its own answer, then
+    # whether this pane passes escapes through. lsd asks tmux the same.
+    info=$(tmux display-message -p ${TMUX_PANE:+-t "$TMUX_PANE"} \
+      '#{client_termname} #{client_termtype}|#{allow-passthrough}' 2>/dev/null |
+      tr '[:upper:]' '[:lower:]')
+    case "${info##*|}" in on | all) ;; *) return 0 ;; esac
+    case " ${info%|*} " in
+      *kitty* | *ghostty* | *" rex "*) echo tmux_kitty ;;
+    esac
+    return 0
+  fi
   names=$(printf '%s %s %s' "${TERM:-}" "${TERM_PROGRAM:-}" "${LC_TERMINAL:-}" | tr '[:upper:]' '[:lower:]')
   case "$names" in
     *kitty* | *ghostty*) echo kitty ;;
@@ -219,6 +236,36 @@ kitty_picture() { # png
   }
 }
 
+# Through tmux the picture is sent once as a virtual placement, then drawn
+# as Unicode placeholder cells, which tmux keeps in place like any text.
+# lsd draws its pictures in tmux the same way.
+tmux_kitty_picture() { # png
+  { base64 <"$1" | tr -d '\n'; echo; } | fold -w 4096 | {
+    keys="a=T,f=100,U=1,i=$LOGO_ID,c=$LOGO_COLS,r=$LOGO_ROWS,q=2"
+    IFS= read -r chunk
+    while IFS= read -r next; do
+      printf '\033Ptmux;\033\033_G%s,m=1;%s\033\033\\\033\\' "$keys" "$chunk"
+      keys="q=2"
+      chunk=$next
+    done
+    printf '\033Ptmux;\033\033_G%s,m=0;%s\033\033\\\033\\' "$keys" "$chunk"
+  }
+  # U+10EEEE, in the color 208 for the id's low byte. A row's first cell
+  # carries combining marks for its row, column 0 and the id's high byte;
+  # the terminal works out the rest of the row.
+  cell=$(printf '\364\216\273\256')
+  rest="" i=1
+  while [ "$i" -lt "$LOGO_COLS" ]; do
+    rest=$rest$cell
+    i=$((i + 1))
+  done
+  # The marks for rows 0 to 5 are U+0305, U+030D, U+030E, U+0310, U+0312
+  # and U+033D, which all start with the byte \314.
+  for row in 205 215 216 220 222 275; do
+    printf '  \033[38;5;208m%s\314\'"$row"'\314\205\333\237%s\033[39m\n' "$cell" "$rest"
+  done
+}
+
 iterm_picture() { # png
   printf '\033]1337;File=inline=1;height=%s;preserveAspectRatio=1;doNotMoveCursor=1:%s\a' \
     "$LOGO_ROWS" "$(base64 <"$1" | tr -d '\n')"
@@ -235,6 +282,11 @@ show_logo() {
   if [ -z "$protocol" ] || ! has base64 ||
     ! fetch "$RAW/assets/lsd-logo-$variant.png" >"$TMP/logo.png" 2>/dev/null; then
     say "  ${BOLD}${ACCENT}lsd${RESET}  ${DIM}ls + display${RESET}"
+    say ""
+    return
+  fi
+  if [ "$protocol" = tmux_kitty ]; then
+    tmux_kitty_picture "$TMP/logo.png"
     say ""
     return
   fi

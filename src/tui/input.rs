@@ -667,8 +667,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         return false;
     }
     if let Mode::Table(t) = &mut app.mode {
-        t.mouse(m);
-        return true;
+        return t.mouse(m);
     }
     let pos = Position::new(m.column, m.row);
     let hit = app

@@ -386,7 +386,10 @@ impl Table {
         Outcome::Stay
     }
 
-    pub fn mouse(&mut self, m: MouseEvent) {
+    /// Returns whether the table changed: the terminal also reports every
+    /// move of the pointer, which should not cost a frame.
+    pub fn mouse(&mut self, m: MouseEvent) -> bool {
+        let before = (self.row, self.col);
         match m.kind {
             MouseEventKind::ScrollDown => self.down(3),
             MouseEventKind::ScrollUp => self.down(-3),
@@ -397,7 +400,7 @@ impl Table {
             MouseEventKind::Down(MouseButton::Left) if matches!(self.input, Input::None) => {
                 let pos = Position::new(m.column, m.row);
                 if !self.body.contains(pos) {
-                    return;
+                    return false;
                 }
                 let row = self.top + (m.row - self.body.y) as usize;
                 if row < self.order.len() {
@@ -413,6 +416,7 @@ impl Table {
             }
             _ => {}
         }
+        (self.row, self.col) != before
     }
 
     fn down(&mut self, by: isize) {

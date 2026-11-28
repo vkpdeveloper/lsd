@@ -686,8 +686,18 @@ impl App {
         if !text.is_empty() {
             self.search.clone_from(&text);
         }
+        let needle = text.to_lowercase();
+        // Typing more of the same text can only drop items, so the items
+        // already shown are all there is to check.
+        let narrows = needle.contains(&self.filter.to_lowercase());
         self.filter = text;
-        self.rebuild();
+        if narrows {
+            let entries = &self.list.entries;
+            self.visible
+                .retain(|&i| contains_ignore_case(&entries[i].name, &needle));
+        } else {
+            self.rebuild();
+        }
         let at = keep.and_then(|name| self.position(&name));
         self.select(at.unwrap_or(0));
     }
@@ -778,15 +788,31 @@ impl App {
     }
 
     fn resort(&mut self) {
-        let mut entries = self.list.entries.clone();
-        entry::sort(&mut entries, self.sort);
-        let list = Rc::new(Listing {
-            entries,
-            mtime: self.list.mtime,
-            sort: self.sort,
-        });
+        // Name the selection before the list is taken apart, so it survives.
+        self.pending = self
+            .pending
+            .take()
+            .or_else(|| self.current().map(|e| e.name.clone()));
         // Other folders are re-read sorted the new way when shown again.
         self.dirs.clear();
+        let mut list = std::mem::replace(&mut self.list, Rc::new(Listing::empty(self.sort)));
+        self.visible.clear();
+        // Nothing else holds the list now, so it is sorted in place.
+        match Rc::get_mut(&mut list) {
+            Some(own) => {
+                entry::sort(&mut own.entries, self.sort);
+                own.sort = self.sort;
+            }
+            None => {
+                let mut entries = list.entries.clone();
+                entry::sort(&mut entries, self.sort);
+                list = Rc::new(Listing {
+                    entries,
+                    mtime: list.mtime,
+                    sort: self.sort,
+                });
+            }
+        }
         self.dirs.insert(self.cwd.clone(), list.clone());
         self.set_list(list);
         self.say(format!("Sorted by {}", sort_label(self.sort)));
@@ -1045,9 +1071,24 @@ pub fn visible(entries: &[Entry], hidden: bool, filter: &str) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, e)| hidden || !e.is_hidden())
-        .filter(|(_, e)| needle.is_empty() || e.name.to_lowercase().contains(&needle))
+        .filter(|(_, e)| contains_ignore_case(&e.name, &needle))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// `name.to_lowercase().contains(needle)` for a lowercase `needle`, without
+/// allocating a lowercase copy of every name when both are plain ASCII.
+fn contains_ignore_case(name: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if name.is_ascii() && needle.is_ascii() {
+        let (name, needle) = (name.as_bytes(), needle.as_bytes());
+        return name
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle));
+    }
+    name.to_lowercase().contains(needle)
 }
 
 /// One step of `rows` rows in a grid of `cols` columns holding `len` items.
@@ -1161,6 +1202,13 @@ mod tests {
         assert_eq!(visible(&entries, false, ""), [0, 2, 3]);
         assert_eq!(visible(&entries, false, "photo"), [0, 3]);
         assert_eq!(visible(&entries, true, "photo"), [0, 1, 3]);
+    }
+
+    #[test]
+    fn filter_handles_non_ascii_names() {
+        assert!(contains_ignore_case("Ärger.txt", "är"));
+        assert!(contains_ignore_case("Photo.png", "oto"));
+        assert!(!contains_ignore_case("Photo.png", "x"));
     }
 
     #[test]

@@ -18,8 +18,9 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
+use super::app;
 use super::theme::Theme;
-use super::ui::{edit_line, fill, keys, text, text_right};
+use super::ui::{centered, edit_line, fill, help, keys, keys_width, text, text_right};
 use crate::fmt;
 
 /// Bigger files open in the default app: the table holds all of it in memory.
@@ -27,6 +28,23 @@ pub const MAX_BYTES: u64 = 256 << 20;
 /// No column is drawn wider than this. The whole cell shows below the table.
 const MAX_COL_W: usize = 40;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+const KEYS: &[(&str, &str)] = &[
+    ("h j k l", "Move"),
+    ("gg  G", "First, last row"),
+    ("0  $", "First, last column"),
+    ("Ctrl-d  Ctrl-u", "Half page down, up"),
+    ("Ctrl-f  Ctrl-b", "Page down, up"),
+    ("s", "Sort by column, reverse, off"),
+    ("/  n  N", "Search, next, previous"),
+    ("Enter  i", "Edit the cell"),
+    ("Tab", "Save it, edit the next"),
+    ("o  O", "Add a row below, above"),
+    ("dd", "Delete the row"),
+    ("Ctrl-s", "Save the file"),
+    ("?", "These keys"),
+    ("q  Esc", "Back"),
+];
 
 /// Whether a file opens as a table.
 pub fn is_table(name: &str) -> bool {
@@ -151,6 +169,11 @@ pub struct Table {
     overwrite: bool,
     status: Option<(String, bool)>,
     pending: Option<char>,
+    /// The keys panel is open.
+    keys: bool,
+    /// The view follows the cursor with a margin. Off after a click, so the
+    /// row under the pointer does not move away.
+    follow: bool,
     /// From the last draw: rows on screen, where the body starts, and the
     /// span of each column drawn, for scrolling and clicks.
     page: usize,
@@ -250,6 +273,8 @@ impl Table {
             overwrite: false,
             status: None,
             pending: None,
+            keys: false,
+            follow: true,
             page: 1,
             body: Rect::default(),
             spans: Vec::new(),
@@ -295,6 +320,11 @@ impl Table {
 
     pub fn key(&mut self, k: KeyEvent) -> Outcome {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        self.follow = true;
+        if self.keys {
+            self.keys = false;
+            return Outcome::Stay;
+        }
         if !matches!(self.input, Input::Leave) {
             self.status = None;
         }
@@ -373,6 +403,7 @@ impl Table {
             (Char('f'), true, _) | (PageDown, _, _) | (Char(' '), false, _) => self.down(page),
             (Char('b'), true, _) | (PageUp, _, _) => self.down(-page),
             (Char('s'), false, _) => self.cycle_sort(),
+            (Char('?'), false, _) => self.keys = true,
             (Char('/'), false, _) => self.input = Input::Search(Field::default()),
             (Char('n'), false, _) => self.search(false, true),
             (Char('N'), false, _) => self.search(true, true),
@@ -389,6 +420,14 @@ impl Table {
     /// Returns whether the table changed: the terminal also reports every
     /// move of the pointer, which should not cost a frame.
     pub fn mouse(&mut self, m: MouseEvent) -> bool {
+        if self.keys {
+            if let MouseEventKind::Down(_) = m.kind {
+                self.keys = false;
+                return true;
+            }
+            return false;
+        }
+        self.follow = false;
         let before = (self.row, self.col);
         match m.kind {
             MouseEventKind::ScrollDown => self.down(3),
@@ -696,40 +735,60 @@ impl Table {
 
     pub fn draw(&mut self, buf: &mut Buffer, area: Rect, th: &Theme) {
         Clear.render(area, buf);
-        let head = Rect { height: 1, ..area };
-        let line = Rect {
-            y: area.bottom() - 2,
-            height: 1,
-            ..area
-        };
-        let foot = Rect {
-            y: area.bottom() - 1,
-            height: 1,
-            ..area
-        };
-        fill(buf, head, th.chrome);
-        fill(buf, foot, th.chrome);
-
-        let data = self.order.len();
-        let mut size = format!("{}, {}", plural(data, "row"), plural(self.cols, "column"));
-        if let Some(why) = self.read_only {
-            size = format!("{why}  {size}");
-        }
-        text_right(buf, area.right() - 2, head.y, &size, th.dim);
-        let room = area.width.saturating_sub(fmt::width(&size) as u16 + 6);
-        let name = fmt::ellipsize_middle(&self.name, room.saturating_sub(2) as usize);
-        let x = text(
-            buf,
-            area.x + 2,
-            head.y,
-            &name,
-            room,
-            Style::new().add_modifier(Modifier::BOLD),
+        let x = text(buf, area.x + 1, area.y, "▎ ", 2, th.accent);
+        let mut about = format!(
+            "{} · {}",
+            plural(self.order.len(), "row"),
+            plural(self.cols, "column")
         );
-        if self.dirty {
-            text(buf, x + 1, head.y, "●", 1, th.accent);
+        if let Some(why) = self.read_only {
+            about = format!("{about} · {why}");
         }
+        let room = area.right().saturating_sub(x + 2);
+        let name = fmt::ellipsize_middle(&self.name, (room / 2) as usize);
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let mut x = text(buf, x, area.y, &name, room, bold);
+        if self.dirty {
+            x = text(buf, x + 1, area.y, "●", 1, th.accent);
+        }
+        text(
+            buf,
+            x + 2,
+            area.y,
+            &about,
+            area.right().saturating_sub(x + 3),
+            th.dim,
+        );
 
+        self.draw_line(
+            buf,
+            Rect {
+                y: area.bottom() - 1,
+                height: 1,
+                ..area
+            },
+            th,
+        );
+
+        let grid = Rect {
+            y: area.y + 2,
+            height: area.height.saturating_sub(4),
+            ..area
+        };
+        if self.rows.is_empty() {
+            centered(buf, grid, "Empty file", th.faint);
+        } else {
+            self.draw_grid(buf, grid, th);
+        }
+        if self.keys {
+            help(buf, area, KEYS, th);
+        }
+    }
+
+    /// The bottom line: on the left the field being typed, a message, or the
+    /// whole of the cell under the cursor; on the right the keys that apply.
+    fn draw_line(&self, buf: &mut Buffer, area: Rect, th: &Theme) {
+        let position = format!("Row {} of {}", self.row + 1, self.order.len());
         let pairs: &[(&str, &str)] = match self.input {
             Input::Edit(_) => &[
                 ("Enter", "Save cell"),
@@ -738,73 +797,42 @@ impl Table {
             ],
             Input::Search(_) => &[("Enter", "Search"), ("Esc", "Cancel")],
             Input::Leave => &[("y", "Save"), ("n", "Discard"), ("Esc", "Stay")],
-            Input::None => &[
-                ("h j k l", "Move"),
-                ("s", "Sort"),
-                ("/  n N", "Search"),
-                ("Enter", "Edit"),
-                ("o  dd", "Add, delete row"),
-                ("Ctrl-S", "Save"),
-                ("q", "Back"),
-            ],
+            Input::None => &[("?", "Keys")],
         };
-        keys(
-            buf,
-            area.x + 2,
-            foot.y,
-            area.width.saturating_sub(4),
-            pairs,
-            th,
-        );
-        self.draw_line(buf, line, th);
-
-        let grid = Rect {
-            x: area.x + 1,
-            y: area.y + 1,
-            width: area.width.saturating_sub(2),
-            height: area.height.saturating_sub(4),
-        };
-        if self.rows.is_empty() {
-            text(
-                buf,
-                grid.x + 1,
-                grid.y + 1,
-                "Empty file",
-                grid.width,
-                th.dim,
-            );
-            return;
+        let mut right = area.right() - 2 - keys_width(pairs);
+        keys(buf, right, area.y, keys_width(pairs), pairs, th);
+        if matches!(self.input, Input::None) && !self.order.is_empty() {
+            right -= fmt::width(&position) as u16 + 3;
+            let x = text(buf, right, area.y, &position, area.width, th.dim);
+            text(buf, x, area.y, " · ", 3, th.faint);
         }
-        self.draw_grid(buf, grid, th);
-    }
-
-    /// The line under the table: the field being typed, a message, or the
-    /// whole of the cell under the cursor.
-    fn draw_line(&self, buf: &mut Buffer, area: Rect, th: &Theme) {
         let inner = Rect {
             x: area.x + 2,
-            width: area.width.saturating_sub(4),
+            width: right.saturating_sub(area.x + 4),
             ..area
+        };
+        // A label, then the rest of the line from where it ended.
+        let label = |s: &str, style: Style, buf: &mut Buffer| {
+            let x = text(buf, inner.x, inner.y, s, inner.width / 3, style);
+            Rect {
+                x: x + 2,
+                width: inner.right().saturating_sub(x + 2),
+                ..inner
+            }
         };
         match &self.input {
             Input::Search(f) => {
-                text(buf, inner.x, inner.y, "/", 1, th.accent);
+                let field = label("/", th.accent, buf);
                 let field = Rect {
-                    x: inner.x + 1,
-                    width: inner.width.saturating_sub(1),
-                    ..inner
+                    x: field.x - 1,
+                    width: field.width + 1,
+                    ..field
                 };
                 edit_line(buf, field, &f.text, f.cursor, true, Style::new());
             }
             Input::Edit(f) => {
-                fill(buf, area, th.soft.remove_modifier(Modifier::BOLD));
-                let label = format!("{}: ", self.header(self.col));
-                let x = text(buf, inner.x, inner.y, &label, inner.width / 3, th.dim);
-                let field = Rect {
-                    x,
-                    width: inner.right().saturating_sub(x),
-                    ..inner
-                };
+                let style = th.accent.add_modifier(Modifier::BOLD);
+                let field = label(&self.header(self.col), style, buf);
                 edit_line(buf, field, &f.text, f.cursor, true, Style::new());
             }
             Input::Leave => {
@@ -820,22 +848,14 @@ impl Table {
             }
             Input::None => {
                 if let Some((msg, error)) = &self.status {
-                    let style = if *error { th.error } else { th.dim };
+                    let style = if *error { th.error } else { Style::new() };
                     text(buf, inner.x, inner.y, msg, inner.width, style);
                 } else if let Some(r) = self.current()
                     && self.cols > 0
                 {
-                    let label = format!("{}: ", self.header(self.col));
-                    let x = text(buf, inner.x, inner.y, &label, inner.width / 3, th.dim);
+                    let field = label(&self.header(self.col), th.dim, buf);
                     let value = shown(self.rows[r].cell(self.col));
-                    text(
-                        buf,
-                        x,
-                        inner.y,
-                        &value,
-                        inner.right().saturating_sub(x),
-                        Style::new(),
-                    );
+                    text(buf, field.x, field.y, &value, field.width, Style::new());
                 }
             }
         }
@@ -848,21 +868,26 @@ impl Table {
         }
     }
 
+    /// Row numbers, then the table in a frame: the header, a rule, the rows,
+    /// and the bottom edge once the last row is on screen. The frame stays
+    /// open on the right while columns go on past the window.
     fn draw_grid(&mut self, buf: &mut Buffer, area: Rect, th: &Theme) {
-        // Header, a rule, then the rows.
-        let rows_h = area.height.saturating_sub(2) as usize;
-        self.page = rows_h.max(1);
+        // The frame's top, header, rule and bottom.
+        self.page = area.height.saturating_sub(4).max(1) as usize;
         self.row = self.row.min(self.order.len().saturating_sub(1));
         self.col = self.col.min(self.cols.saturating_sub(1));
-        if self.row < self.top {
-            self.top = self.row;
-        } else if self.row >= self.top + self.page {
-            self.top = self.row + 1 - self.page;
-        }
+        self.top = if self.follow {
+            app::follow(self.top, self.row, self.page, self.order.len())
+        } else {
+            self.top
+                .min(self.row)
+                .max((self.row + 1).saturating_sub(self.page))
+        };
 
         let gutter = (self.rows.len().max(2) - 1).to_string().len() as u16;
-        let x0 = area.x + gutter + 2;
-        let room = area.right().saturating_sub(x0) as usize;
+        let left = area.x + gutter + 2;
+        let x0 = left + 2;
+        let room = area.right().saturating_sub(x0 + 1) as usize;
         // Scroll sideways until the cursor's column fits, whole if it can.
         if self.col < self.left {
             self.left = self.col;
@@ -874,79 +899,118 @@ impl Table {
         self.spans.clear();
         let mut x = x0;
         for c in self.left..self.cols {
-            if x >= area.right() {
+            if x + 1 >= area.right() {
                 break;
             }
-            let w = (self.widths[c] as u16).min(area.right() - x);
+            let w = (self.widths[c] as u16).min(area.right() - 1 - x);
             self.spans.push((x, w, c));
             x += w + 3;
         }
+        let last = self.spans.last().copied();
+        let closed = last.is_some_and(|(x, w, c)| {
+            c + 1 == self.cols && w == self.widths[c] as u16 && x + w + 1 < area.right()
+        });
+        let right = match last {
+            Some((x, w, _)) if closed => x + w + 1,
+            _ => area.right(),
+        };
 
-        // The header.
-        let hy = area.y;
-        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let end = (self.top + self.page).min(self.order.len());
+        let shown_rows = (end - self.top) as u16;
+        let (top_y, head_y, rule_y) = (area.y, area.y + 1, area.y + 2);
+        self.body = Rect {
+            x: area.x,
+            y: area.y + 3,
+            width: area.width,
+            height: self.page as u16,
+        };
+        let bottom_y = (end == self.order.len()).then_some(self.body.y + shown_rows);
+
+        // The frame's lines.
+        let line = |buf: &mut Buffer, y: u16, (l, mid, r): (&str, &str, &str)| {
+            let w = right.saturating_sub(left);
+            text(buf, left, y, &"─".repeat(w as usize), w, th.faint);
+            text(buf, left, y, l, 1, th.faint);
+            for &(x, _, _) in self.spans.iter().skip(1) {
+                text(buf, x - 2, y, mid, 1, th.faint);
+            }
+            if closed {
+                text(buf, right, y, r, 1, th.faint);
+            }
+        };
+        line(buf, top_y, ("┌", "┬", "┐"));
+        line(buf, rule_y, ("├", "┼", "┤"));
+        if let Some(y) = bottom_y {
+            line(buf, y, ("└", "┴", "┘"));
+        }
+        let walls = |buf: &mut Buffer, y: u16| {
+            text(buf, left, y, "│", 1, th.faint);
+            for &(x, _, _) in self.spans.iter().skip(1) {
+                text(buf, x - 2, y, "│", 1, th.faint);
+            }
+            if closed {
+                text(buf, right, y, "│", 1, th.faint);
+            }
+        };
+
+        // The header, with arrows where columns are off screen.
+        walls(buf, head_y);
+        if self.left > 0 {
+            text(buf, left - 2, head_y, "‹", 1, th.dim);
+        }
+        if !closed {
+            text(buf, area.right() - 1, head_y, "›", 1, th.dim);
+        }
         for &(x, w, c) in &self.spans {
-            let mut label = shown(self.rows[0].cell(c)).into_owned();
             let arrow = match self.sort {
                 Some((s, false)) if s == c => " ▲",
                 Some((s, true)) if s == c => " ▼",
                 _ => "",
             };
             let lw = (w as usize).saturating_sub(fmt::width(arrow));
-            label = format!("{}{arrow}", fmt::ellipsize_end(&label, lw));
-            cell(buf, Rect::new(x, hy, w, 1), &label, self.numeric[c], bold);
-        }
-        let rule = Rect {
-            x: area.x,
-            y: hy + 1,
-            width: area.width,
-            height: 1,
-        };
-        text(
-            buf,
-            rule.x,
-            rule.y,
-            &"─".repeat(rule.width as usize),
-            rule.width,
-            th.faint,
-        );
-        for &(x, _, _) in self.spans.iter().skip(1) {
-            text(buf, x - 2, hy, "│", 1, th.faint);
-            text(buf, x - 2, rule.y, "┼", 1, th.faint);
+            let label = format!(
+                "{}{arrow}",
+                fmt::ellipsize_end(&shown(self.rows[0].cell(c)), lw)
+            );
+            let style = if c == self.col {
+                th.accent
+            } else {
+                Style::new()
+            };
+            cell(
+                buf,
+                Rect::new(x, head_y, w, 1),
+                &label,
+                self.numeric[c],
+                style.add_modifier(Modifier::BOLD),
+            );
         }
 
         // The rows.
-        self.body = Rect {
-            x: area.x,
-            y: hy + 2,
-            width: area.width,
-            height: rows_h as u16,
-        };
-        let end = (self.top + self.page).min(self.order.len());
         for (i, pos) in (self.top..end).enumerate() {
             let y = self.body.y + i as u16;
             let r = self.order[pos];
-            let line = Rect {
-                y,
-                height: 1,
-                ..self.body
-            };
             let here = pos == self.row;
             if here {
-                fill(buf, line, th.soft.remove_modifier(Modifier::BOLD));
-            } else if pos % 2 == 1 {
-                fill(buf, line, th.stripe);
+                fill(
+                    buf,
+                    Rect::new(left + 1, y, right.saturating_sub(left + 1), 1),
+                    th.soft.remove_modifier(Modifier::BOLD),
+                );
             }
+            walls(buf, y);
             let num = r.to_string();
-            text(buf, x0 - 2 - num.len() as u16, y, &num, gutter, th.dim);
-            for (j, &(x, w, c)) in self.spans.iter().enumerate() {
-                if j > 0 {
-                    text(buf, x - 2, y, "│", 1, th.faint);
-                }
+            let style = if here {
+                th.accent.add_modifier(Modifier::BOLD)
+            } else {
+                th.faint
+            };
+            text_right(buf, left - 1, y, &num, style);
+            for &(x, w, c) in &self.spans {
                 let value = shown(self.rows[r].cell(c));
                 let style = if here && c == self.col {
                     fill(buf, Rect::new(x - 1, y, w + 2, 1), th.sel);
-                    th.sel
+                    th.sel.add_modifier(Modifier::BOLD)
                 } else if self.matches(self.rows[r].cell(c)) {
                     th.accent.add_modifier(Modifier::BOLD)
                 } else {

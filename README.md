@@ -183,7 +183,7 @@ Diffs longer than 20,000 lines show their first 20,000. Plain `lsd` and
 ## Tables
 
 `Enter` on a `.csv` or `.tsv` file opens it as a table. The header row and
-row numbers stay in place as you scroll, and the line under the table shows
+row numbers stay in place as you scroll, and the line at the bottom shows
 the whole of the selected cell. Columns of numbers are right-aligned and sort
 by value. The separator is guessed from the first line: comma, semicolon,
 tab or `|`.
@@ -199,6 +199,7 @@ tab or `|`.
 | `o` `O` | Add a row below, above |
 | `dd` | Delete the row |
 | `Ctrl-s` | Save |
+| `?` | These keys |
 | `q` `Esc` | Back to the files. With unsaved changes, lsd asks first |
 
 Click a cell to select it, and scroll to move up and down. Saving rewrites

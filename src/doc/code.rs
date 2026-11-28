@@ -20,9 +20,10 @@ static THEME: LazyLock<Theme> = LazyLock::new(palette_theme);
 /// Past this many lines the rest is shown uncolored; highlighting is the slow
 /// part of showing a big file.
 const MAX_HIGHLIGHT_LINES: usize = 5000;
-/// A line longer than this ends the coloring too. On one, as in minified code,
-/// syntect can take minutes, and it would not fit on a screen anyway.
-const MAX_HIGHLIGHT_LINE: usize = 4096;
+/// Bytes of a line that get colored. On a longer one, as in minified code,
+/// syntect takes minutes, or a few milliseconds per screenful, which stalls
+/// the browser; the rest of that line and the file after it stay uncolored.
+const MAX_HIGHLIGHT_LINE: usize = 1024;
 
 /// syntect colors carry no palette, so the theme encodes one in `a`:
 /// 0 means palette entry `r`, `DIM_ALPHA` means dimmed default text, anything
@@ -43,6 +44,18 @@ pub fn syntax_for_path(path: &Path, first_line: &str) -> &'static SyntaxReferenc
         .unwrap_or_else(|| SYNTAXES.find_syntax_plain_text())
 }
 
+/// Loads the grammars and compiles the patterns common files need, so the
+/// first preview of each does not pay for it on the UI thread. Meant for a
+/// background thread at startup.
+pub fn warm() {
+    const SAMPLE: &str = "// c\nfn main() { let x = \"a\\n\" + 1; if x { return [1, {}]; } }\n";
+    for name in [
+        "a.rs", "a.js", "a.ts", "a.py", "a.sh", "a.go", "a.toml", "a.yaml", "a.json",
+    ] {
+        highlight(SAMPLE, syntax_for_path(Path::new(name), "")).for_each(drop);
+    }
+}
+
 /// The grammar for a Markdown fence's language, like `rust` or `ts`.
 pub fn syntax_for_token(lang: &str) -> &'static SyntaxReference {
     SYNTAXES
@@ -58,13 +71,18 @@ pub fn highlight<'a>(src: &'a str, syntax: &SyntaxReference) -> impl Iterator<It
         .enumerate()
         .map(move |(n, raw)| {
             let mut line = Line::new();
-            if n >= MAX_HIGHLIGHT_LINES || raw.len() > MAX_HIGHLIGHT_LINE {
+            if n >= MAX_HIGHLIGHT_LINES {
                 plain = true;
             }
+            // A long line is colored only at its start and ends the coloring.
+            let (head, tail) = match raw.len() > MAX_HIGHLIGHT_LINE {
+                true => raw.split_at(raw.floor_char_boundary(MAX_HIGHLIGHT_LINE)),
+                false => (raw, ""),
+            };
             let ranges = if plain {
                 None
             } else {
-                h.highlight_line(raw, &SYNTAXES).ok()
+                h.highlight_line(head, &SYNTAXES).ok()
             };
             match ranges {
                 Some(ranges) => {
@@ -72,7 +90,11 @@ pub fn highlight<'a>(src: &'a str, syntax: &SyntaxReference) -> impl Iterator<It
                         push(&mut line, text, convert(style));
                     }
                 }
-                None => push(&mut line, raw, Style::new()),
+                None => push(&mut line, head, Style::new()),
+            }
+            if !tail.is_empty() {
+                plain = true;
+                push(&mut line, tail, Style::new());
             }
             line
         })
@@ -306,6 +328,19 @@ mod tests {
         assert_eq!(find("fn").fg, Some(Color::Indexed(5)));
         assert_eq!(find("\"hi").fg, Some(Color::Indexed(2)));
         assert!(find("done").add_modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn a_long_line_is_colored_at_its_start_and_kept_whole() {
+        let src = format!(
+            "let a = \"{}\";\nlet b = 1;\n",
+            "x".repeat(3 * MAX_HIGHLIGHT_LINE)
+        );
+        let lines: Vec<Line> = highlight(&src, syntax_for_path(Path::new("a.rs"), "")).collect();
+        let text = |l: &Line| l.iter().map(|s| s.text.as_str()).collect::<String>();
+        assert_eq!(text(&lines[0]), src.lines().next().unwrap());
+        assert!(lines[0].len() > 1);
+        assert_eq!(lines[1].len(), 1);
     }
 
     #[test]

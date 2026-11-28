@@ -160,20 +160,28 @@ impl Job {
 
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<Job>,
+    /// Most urgent first.
+    jobs: VecDeque<(u8, Job)>,
     /// Jobs a worker is running right now, so they are not queued twice.
     busy: HashSet<JobKey>,
 }
 
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
 
-fn worker(shared: Shared, thumbs: Thumbnailer, tx: Sender<Msg>) {
+/// A `reserved` worker only takes what the selection needs (details and
+/// preview), so a queue of slow thumbnails ahead of the cursor can never make
+/// the preview wait for a free worker.
+fn worker(shared: Shared, thumbs: Thumbnailer, tx: Sender<Msg>, reserved: bool) {
     let (lock, cv) = &*shared;
     loop {
         let job = {
             let Ok(mut q) = lock.lock() else { return };
             loop {
-                if let Some(job) = q.jobs.pop_front() {
+                if q.jobs
+                    .front()
+                    .is_some_and(|(prio, _)| !reserved || *prio <= PRIO_PREVIEW)
+                    && let Some((_, job)) = q.jobs.pop_front()
+                {
                     q.busy.insert(job.key());
                     break job;
                 }
@@ -225,10 +233,12 @@ pub struct Loader {
     infos: HashMap<InfoKey, Rc<Info>>,
     texts: HashMap<TextKey, Option<Rc<[Line]>>>,
     texts_used: HashSet<TextKey>,
+    warmed: bool,
+    redraw: bool,
     wanted: Vec<(u8, Job)>,
-    wanted_keys: HashSet<JobKey>,
-    /// Everything queued by the last frame.
-    requested: HashSet<JobKey>,
+    wanted_keys: HashMap<JobKey, u8>,
+    /// Everything queued by the last frame, with its priority.
+    requested: HashMap<JobKey, u8>,
 }
 
 /// Request priorities: lower runs first.
@@ -244,9 +254,10 @@ impl Loader {
         let workers = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .clamp(2, 6);
-        for _ in 0..workers {
+        // One extra worker is kept for the selection, see `worker`.
+        for i in 0..=workers {
             let (shared, thumbs, tx) = (shared.clone(), thumbnailer.clone(), tx.clone());
-            std::thread::spawn(move || worker(shared, thumbs, tx));
+            std::thread::spawn(move || worker(shared, thumbs, tx, i == 0));
         }
         Loader {
             reveal: false,
@@ -258,9 +269,11 @@ impl Loader {
             infos: HashMap::new(),
             texts: HashMap::new(),
             texts_used: HashSet::new(),
+            warmed: false,
+            redraw: false,
             wanted: Vec::new(),
-            wanted_keys: HashSet::new(),
-            requested: HashSet::new(),
+            wanted_keys: HashMap::new(),
+            requested: HashMap::new(),
         }
     }
 
@@ -274,7 +287,7 @@ impl Loader {
         }
         let job = JobKey::Thumb(key.clone());
         // Only look on disk the first time; after that the job is in flight.
-        if !self.requested.contains(&job)
+        if !self.requested.contains_key(&job)
             && let Some(t) = self.thumbnailer.cached(e, px, mode)
         {
             self.thumbs.insert(key, Some(t.clone()));
@@ -339,20 +352,23 @@ impl Loader {
     }
 
     fn want(&mut self, prio: u8, job: Job) {
-        if self.wanted_keys.insert(job.key()) {
+        if self.wanted_keys.insert(job.key(), prio).is_none() {
             self.wanted.push((prio, job));
         }
     }
 
     /// Hands this frame's requests to the workers, replacing older ones.
     pub fn commit(&mut self) {
+        // After the first frame, so it does not fight that frame's preview.
+        if !std::mem::replace(&mut self.warmed, true) {
+            std::thread::spawn(doc::code::warm);
+        }
         let mut wanted = std::mem::take(&mut self.wanted);
         wanted.sort_by_key(|(prio, _)| *prio);
         if let Ok(mut q) = self.shared.0.lock() {
-            let jobs: VecDeque<Job> = wanted
+            let jobs: VecDeque<(u8, Job)> = wanted
                 .into_iter()
-                .map(|(_, job)| job)
-                .filter(|job| !q.busy.contains(&job.key()))
+                .filter(|(_, job)| !q.busy.contains(&job.key()))
                 .collect();
             q.jobs = jobs;
             self.shared.1.notify_all();
@@ -380,18 +396,34 @@ impl Loader {
     pub fn receive(&mut self, msg: Msg) -> Option<Msg> {
         match msg {
             Msg::Thumb(key, thumb) => {
+                self.note(JobKey::Thumb(key.clone()));
                 self.thumbs.insert(key, thumb);
                 None
             }
             Msg::Half(key, grid) => {
+                self.note(JobKey::Half(key.clone()));
                 self.halves.insert(key, grid.map(Rc::new));
                 None
             }
             Msg::Info(key, info) => {
+                self.note(JobKey::Info(key.clone()));
                 self.infos.insert(key, Rc::new(info));
                 None
             }
             other => Some(other),
         }
+    }
+
+    /// Whether results stored since the last call change what is on screen.
+    /// Stale results and prefetched ones do not, so they need no frame.
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
+    fn note(&mut self, key: JobKey) {
+        self.redraw |= self
+            .requested
+            .get(&key)
+            .is_some_and(|&prio| prio < PRIO_AHEAD);
     }
 }

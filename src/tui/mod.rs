@@ -287,7 +287,7 @@ impl Tui {
 
     fn handle(&mut self, msg: Msg) -> bool {
         let Some(msg) = self.load.receive(msg) else {
-            return true;
+            return self.load.take_redraw();
         };
         match msg {
             Msg::Input(ev) => input::handle(&mut self.app, &mut self.clicks, ev),

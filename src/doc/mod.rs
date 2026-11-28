@@ -65,13 +65,16 @@ pub fn load(entry: &Entry) -> Option<(Kind, String, bool)> {
 /// How much of a file a preview reads. JSON cut short here can't be laid out
 /// pretty, so it shows as colored source instead.
 const PREVIEW_BYTES: usize = 256 << 10;
+const MARKDOWN_PREVIEW_BYTES: usize = 32 << 10;
 
 /// The first `rows` lines of a text file laid out `width` wide, for the
 /// browser's previews. None when it is not text, or empty. Environment files
 /// show their values only with `reveal`.
 pub fn preview(entry: &Entry, width: usize, rows: usize, reveal: bool) -> Option<Vec<Line>> {
     if !entry.is_dir && matches!(entry.ext().as_str(), "md" | "markdown" | "mdown" | "mkd") {
-        let (text, _) = read_text(&entry.path, PREVIEW_BYTES)?;
+        // A screenful of Markdown never needs more, and one paragraph of
+        // 256 KB takes several milliseconds just to lay out.
+        let (text, _) = read_text(&entry.path, MARKDOWN_PREVIEW_BYTES)?;
         let lines = markdown::render(&text, width, rows);
         return (!lines.is_empty()).then_some(lines);
     }

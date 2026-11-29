@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
+use super::find::Finder;
 use super::git::Git;
 use super::input::Pending;
 use super::menu::Menu;
@@ -46,8 +47,12 @@ impl View {
 pub enum Handoff {
     /// Leaf, reading a document.
     Leaf { leaf: PathBuf, path: PathBuf },
-    /// The editor, on a text file.
-    Edit { editor: String, path: PathBuf },
+    /// The editor, on a text file, at a line if given.
+    Edit {
+        editor: String,
+        path: PathBuf,
+        line: Option<u64>,
+    },
 }
 
 pub enum Mode {
@@ -72,6 +77,8 @@ pub enum Mode {
     Table(Box<Table>),
     /// The right-click menu.
     Menu(Menu),
+    /// Finding files or text anywhere in the project, over the browser.
+    Find,
 }
 
 pub struct Visual {
@@ -141,6 +148,8 @@ pub enum Hit {
     Menu(usize),
     /// Empty space in the files: a right click opens the folder's menu.
     Background,
+    /// A result in the finder, by index.
+    Found(usize),
 }
 
 /// What the background check in `App::tick` found.
@@ -230,6 +239,7 @@ pub struct App {
     /// A `tick` check is running.
     checking: bool,
     pub git: Git,
+    pub finder: Finder,
     pub quit: bool,
     tx: Sender<Msg>,
 }
@@ -290,6 +300,7 @@ impl App {
             settle: None,
             checking: false,
             git: Git::new(tx.clone()),
+            finder: Finder::new(tx.clone()),
             quit: false,
             tx,
         };
@@ -900,7 +911,11 @@ impl App {
         if doc::is_text(e)
             && let Some(editor) = editor::command()
         {
-            self.handoff = Some(Handoff::Edit { editor, path });
+            self.handoff = Some(Handoff::Edit {
+                editor,
+                path,
+                line: None,
+            });
             return;
         }
         self.open_default();

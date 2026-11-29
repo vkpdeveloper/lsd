@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, Rename, View};
+use super::find;
 use super::git;
 use super::menu;
 use super::pics::Pics;
@@ -144,6 +145,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         help(buf, area, HELP, cx.th);
     }
     menu::draw(buf, area, app, cx.th);
+    if matches!(app.mode, Mode::Find) {
+        find::draw(buf, area, app, cx);
+    }
 }
 
 fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
@@ -436,6 +440,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
         Mode::Rename(_) => keys(buf, x, y, w, &[("Enter", "Rename"), ("Esc", "Cancel")], th),
         Mode::Filter => keys(buf, x, y, w, &[("Enter", "Done"), ("Esc", "Clear")], th),
+        Mode::Find => keys(buf, x, y, w, &find::hints(&app.finder), th),
         Mode::Diff { .. } => keys(
             buf,
             x,
@@ -543,6 +548,8 @@ const HELP: &[(&str, &str)] = &[
     ("H  M  L", "Top, middle, bottom"),
     ("fx  Fx  ;  ,", "Jump by letter"),
     ("/  n  N", "Filter, find again"),
+    ("Ctrl-p", "Find files anywhere"),
+    ("Ctrl-g", "Search inside files"),
     ("5j  3dd", "Repeat with a count"),
     ("yy  dd  p", "Copy, cut, paste"),
     ("yj  dG", "Copy, cut to a move"),

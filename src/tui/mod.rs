@@ -5,6 +5,7 @@
 //! and nothing redraws unless something changed.
 
 mod app;
+mod find;
 mod git;
 mod input;
 mod menu;
@@ -91,6 +92,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     if std::env::var_os("LSD_FRAME_STATS").is_some() {
         tui.report_frames();
         tui.app.git.report();
+        tui.app.finder.report();
     }
     if let Some(file) = &opts.cwd_file {
         std::fs::write(file, tui.app.cwd.as_os_str().as_encoded_bytes())
@@ -280,7 +282,7 @@ impl Tui {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 format!("Leaf could not open “{name}”: {reason}")
             }),
-            Handoff::Edit { editor, path } => editor::open(editor, path),
+            Handoff::Edit { editor, path, line } => editor::open(editor, path, *line),
         };
         enable_raw_mode()?;
         execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
@@ -324,6 +326,7 @@ impl Tui {
                 self.app.git.on_diff(key, doc);
                 true
             }
+            Msg::Find(reply) => find::on_reply(&mut self.app, reply),
             Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) => true,
         }
     }

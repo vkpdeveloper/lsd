@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 
 use super::db;
 use super::extract::{self, Archives};
+use super::find::Finder;
 use super::git::Git;
 use super::input::Pending;
 use super::menu::Menu;
@@ -51,8 +52,12 @@ impl View {
 pub enum Handoff {
     /// Leaf, reading a document.
     Leaf { leaf: PathBuf, path: PathBuf },
-    /// The editor, on a text file.
-    Edit { editor: String, path: PathBuf },
+    /// The editor, on a text file, at a line if given.
+    Edit {
+        editor: String,
+        path: PathBuf,
+        line: Option<u64>,
+    },
     /// The editor, on the names of `items` (`R`).
     Rename {
         editor: String,
@@ -87,6 +92,8 @@ pub enum Mode {
     Menu(Menu),
     /// Where to extract an archive (`X`), or whether to stop.
     Extract(extract::Prompt),
+    /// Finding files or text anywhere in the project, over the browser.
+    Find,
 }
 
 pub struct Visual {
@@ -159,6 +166,8 @@ pub enum Hit {
     /// A tab in the tab bar, and its close mark.
     Tab(usize),
     CloseTab(usize),
+    /// A result in the finder, by index.
+    Found(usize),
 }
 
 /// What the background check in `App::tick` found.
@@ -254,6 +263,7 @@ pub struct App {
     pub journal: Journal,
     /// Folder sizes, measured in the background.
     pub sizes: Sizes,
+    pub finder: Finder,
     pub quit: bool,
     /// Quit with `Q`: the folder is not written for `--cwd-file`, so the
     /// shell stays where it was.
@@ -321,6 +331,7 @@ impl App {
             arc: Archives::new(tx.clone()),
             journal: Journal::default(),
             sizes: Sizes::new(&tx),
+            finder: Finder::new(tx.clone()),
             quit: false,
             stay_put: false,
             tabs: Tabs::default(),
@@ -945,7 +956,11 @@ impl App {
         if doc::is_text(e)
             && let Some(editor) = editor::command()
         {
-            self.handoff = Some(Handoff::Edit { editor, path });
+            self.handoff = Some(Handoff::Edit {
+                editor,
+                path,
+                line: None,
+            });
             return;
         }
         self.open_default();

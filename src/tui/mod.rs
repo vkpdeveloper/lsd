@@ -7,6 +7,7 @@
 mod app;
 mod db;
 mod extract;
+mod find;
 mod git;
 mod input;
 mod menu;
@@ -97,6 +98,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         tui.report_frames();
         tui.app.git.report();
         tui.app.sizes.report();
+        tui.app.finder.report();
     }
     // After `Q`, nothing is written, so the shell stays where it was.
     if let Some(file) = &opts.cwd_file
@@ -296,8 +298,8 @@ impl Tui {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 format!("Leaf could not open “{name}”: {reason}")
             }),
-            Handoff::Edit { editor, path } => editor::open(editor, path),
-            Handoff::Rename { editor, list, .. } => editor::open(editor, list),
+            Handoff::Edit { editor, path, line } => editor::open(editor, path, *line),
+            Handoff::Rename { editor, list, .. } => editor::open(editor, list, None),
         };
         enable_raw_mode()?;
         execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
@@ -351,6 +353,7 @@ impl Tui {
             }
             Msg::Db(id, reply) => self.app.on_db(id, reply),
             Msg::Size(path, measured) => sizes::on_size(&mut self.app, path, measured),
+            Msg::Find(reply) => find::on_reply(&mut self.app, reply),
             Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) | Msg::DbPreview(..) => true,
         }
     }

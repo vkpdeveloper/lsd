@@ -12,6 +12,7 @@ use ratatui::layout::Position;
 
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::extract;
+use super::find::{self, Kind};
 use super::git;
 use super::menu;
 use super::table::Outcome;
@@ -162,6 +163,7 @@ fn key(app: &mut App, k: KeyEvent) {
         }
         Mode::Menu(_) => menu::key(app, k),
         Mode::Extract(_) => extract::key(app, k),
+        Mode::Find => find::key(app, k),
     }
 }
 
@@ -246,7 +248,7 @@ fn motion(app: &App, key: Key) -> Option<Motion> {
     let sideways = matches!(app.view, View::Icons | View::Gallery);
     Some(match key {
         (None, Down, _) | (None, Char('j'), false) | (None, Char('n'), true) => Motion::Down,
-        (None, Up, _) | (None, Char('k'), false) | (None, Char('p'), true) => Motion::Up,
+        (None, Up, _) | (None, Char('k'), false) => Motion::Up,
         (None, Left, _) | (None, Char('h'), false) if sideways => Motion::Left,
         (None, Right, _) | (None, Char('l'), false) if sideways => Motion::Right,
         (Some('g'), Char('g'), _) | (None, Home, _) => Motion::First,
@@ -469,6 +471,8 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         }
         (None, Char('~'), false) => app.home(),
         (None, Char('/'), false) => app.mode = Mode::Filter,
+        (None, Char('p'), true) => find::open(app, Kind::Files),
+        (None, Char('g'), true) => find::open(app, Kind::Text),
         (None, Char(':'), false) => app.mode = Mode::Command(String::new()),
         (None, Esc, _) => {
             if !app.filter.is_empty() {
@@ -726,6 +730,9 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
     if let Mode::Db(x) = &mut app.mode {
         return x.mouse(m);
     }
+    if matches!(app.mode, Mode::Find) {
+        return find::mouse(app, m);
+    }
     let pos = Position::new(m.column, m.row);
     let hit = app
         .hits
@@ -898,7 +905,7 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         Hit::Diff => git::focus(app, double),
         Hit::Tab(i) => tabs::switch(app, i),
         Hit::CloseTab(i) => tabs::close(app, i),
-        Hit::Text | Hit::Key(_) | Hit::Menu(_) | Hit::Background => {}
+        Hit::Text | Hit::Key(_) | Hit::Menu(_) | Hit::Background | Hit::Found(_) => {}
     }
 }
 

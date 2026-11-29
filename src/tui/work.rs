@@ -41,6 +41,7 @@ pub enum Msg {
     Db(u64, super::db::Reply),
     DbPreview(super::db::PreviewKey, super::db::Look),
     Size(PathBuf, super::sizes::Measured),
+    Find(super::find::Reply),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.

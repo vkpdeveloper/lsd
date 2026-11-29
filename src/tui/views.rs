@@ -909,6 +909,26 @@ fn page(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, bottom: bool) -> 
     }
 }
 
+/// What Quick Look shows of `e` in `area`: a web page, text from where the
+/// wheel left it, a folder's items, else its picture. For the finder.
+pub fn look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) {
+    app.previewing(&e.path);
+    if !cx.settled || page(buf, cx, area, e, false) {
+        return;
+    }
+    if e.is_dir {
+        if let Some(list) = app.dir(&e.path)
+            && !column(buf, cx, area, &list, app.hidden, None, &mut app.hits)
+        {
+            centered(buf, area, "Empty folder", cx.th.faint);
+        }
+    } else if scrolled_text(buf, area, app, e, cx) {
+        app.hits.push((area, Hit::Text));
+    } else {
+        picture(buf, cx, area, e, false);
+    }
+}
+
 /// Full-window preview. Arrows move between files.
 pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) {
     let th = cx.th;

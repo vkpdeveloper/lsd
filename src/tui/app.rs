@@ -14,9 +14,10 @@ use ratatui::layout::Rect;
 use super::git::Git;
 use super::input::Pending;
 use super::menu::Menu;
+use super::sizes::Sizes;
 use super::table::{self, Table};
 use super::work::{self, Done, Listing, Msg};
-use crate::entry::{self, Entry, Sort, SortKey};
+use crate::entry::{Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::places::{self, Place};
 use crate::{doc, editor, fsops, leaf};
@@ -230,6 +231,8 @@ pub struct App {
     /// A `tick` check is running.
     checking: bool,
     pub git: Git,
+    /// Folder sizes, measured in the background.
+    pub sizes: Sizes,
     pub quit: bool,
     tx: Sender<Msg>,
 }
@@ -290,6 +293,7 @@ impl App {
             settle: None,
             checking: false,
             git: Git::new(tx.clone()),
+            sizes: Sizes::new(&tx),
             quit: false,
             tx,
         };
@@ -565,6 +569,7 @@ impl App {
             self.memory.insert(self.cwd.clone(), name);
         }
         self.cwd = path;
+        self.sizes.leave();
         self.filter.clear();
         self.marks.clear();
         self.mode = Mode::Normal;
@@ -618,8 +623,9 @@ impl App {
         let here = path == self.cwd;
         match result {
             Ok(mut listing) => {
-                if !same_sort(listing.sort, self.sort) {
-                    entry::sort(&mut listing.entries, self.sort);
+                // The worker sorts folders by their own size, not their total.
+                if !same_sort(listing.sort, self.sort) || self.sort.key == SortKey::Size {
+                    self.sizes.sort(&mut listing.entries, self.sort);
                     listing.sort = self.sort;
                 }
                 let list = Rc::new(listing);
@@ -628,8 +634,9 @@ impl App {
                 }
                 let reload = self.dirs.insert(path, list.clone()).is_some();
                 if here && reload {
-                    // Files changed, so the git status may have too.
+                    // Files changed, so the git status and sizes may have too.
                     self.git.refresh(true);
+                    self.sizes.changed(&self.cwd);
                 }
                 if here {
                     self.error = None;
@@ -855,12 +862,12 @@ impl App {
         // Nothing else holds the list now, so it is sorted in place.
         match Rc::get_mut(&mut list) {
             Some(own) => {
-                entry::sort(&mut own.entries, self.sort);
+                self.sizes.sort(&mut own.entries, self.sort);
                 own.sort = self.sort;
             }
             None => {
                 let mut entries = list.entries.clone();
-                entry::sort(&mut entries, self.sort);
+                self.sizes.sort(&mut entries, self.sort);
                 list = Rc::new(Listing {
                     entries,
                     mtime: list.mtime,
@@ -1106,7 +1113,7 @@ impl App {
         if let Ok(e) = Entry::from_path(new) {
             entries.push(e);
         }
-        entry::sort(&mut entries, self.sort);
+        self.sizes.sort(&mut entries, self.sort);
         self.pending = new.file_name().map(|n| n.to_string_lossy().into_owned());
         let list = Rc::new(Listing {
             entries,

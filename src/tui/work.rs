@@ -36,6 +36,7 @@ pub enum Msg {
         std::time::Duration,
     ),
     Diff(super::git::DiffKey, Option<Box<super::git::DiffDoc>>),
+    Size(PathBuf, super::sizes::Measured),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.

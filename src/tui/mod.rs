@@ -9,6 +9,7 @@ mod git;
 mod input;
 mod menu;
 mod pics;
+mod sizes;
 mod table;
 mod theme;
 mod ui;
@@ -91,6 +92,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     if std::env::var_os("LSD_FRAME_STATS").is_some() {
         tui.report_frames();
         tui.app.git.report();
+        tui.app.sizes.report();
     }
     if let Some(file) = &opts.cwd_file {
         std::fs::write(file, tui.app.cwd.as_os_str().as_encoded_bytes())
@@ -219,6 +221,10 @@ impl Tui {
                 Some(until) => wait.min(until.saturating_duration_since(now)),
                 None => wait,
             };
+            let wait = match self.app.sizes.resort_at() {
+                Some(at) => wait.min(at.saturating_duration_since(now)),
+                None => wait,
+            };
             let wait = if self.pics.uploading() {
                 Duration::ZERO
             } else {
@@ -244,6 +250,7 @@ impl Tui {
                 self.app.tick();
                 next_tick = now + TICK;
             }
+            dirty |= sizes::resort_if_due(&mut self.app, now);
             if self.app.settle.is_some_and(|until| until <= now) {
                 self.app.settle = None;
                 dirty = true;
@@ -324,6 +331,7 @@ impl Tui {
                 self.app.git.on_diff(key, doc);
                 true
             }
+            Msg::Size(path, measured) => sizes::on_size(&mut self.app, path, measured),
             Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) => true,
         }
     }
@@ -376,6 +384,7 @@ impl Tui {
         terminal.backend_mut().flush()?;
 
         self.load.commit();
+        sizes::request(&mut self.app);
         for path in std::mem::take(&mut self.app.want_dirs) {
             self.app.load(path);
         }

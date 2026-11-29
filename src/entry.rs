@@ -117,6 +117,12 @@ pub struct Sort {
 }
 
 pub fn sort(entries: &mut [Entry], sort: Sort) {
+    sort_with(entries, sort, |e| Some(e.size));
+}
+
+/// Like `sort`, with each item's size from `size`. Items without one sort
+/// as the smallest.
+pub fn sort_with(entries: &mut [Entry], sort: Sort, size: impl Fn(&Entry) -> Option<u64>) {
     entries.sort_by(|a, b| {
         if sort.dirs_first && a.is_dir != b.is_dir {
             return b.is_dir.cmp(&a.is_dir);
@@ -130,7 +136,7 @@ pub fn sort(entries: &mut [Entry], sort: Sort) {
                 .cmp(b.ext_raw().bytes().map(|c| c.to_ascii_lowercase())),
             // Newest and largest first, like Finder and `ls -t` / `ls -S`.
             SortKey::Date => b.modified.cmp(&a.modified),
-            SortKey::Size => b.size.cmp(&a.size),
+            SortKey::Size => size(b).cmp(&size(a)),
         }
         .then_with(|| natural_cmp(&a.name, &b.name));
         if sort.reverse { ord.reverse() } else { ord }

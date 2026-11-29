@@ -95,15 +95,20 @@ Sort with `-t` (date), `-S` (size), `-X` (kind), `-r` to reverse, and
 `--dirs-first`. `-a` shows hidden files, and `-s small|medium|large|huge` sets
 the icon size. See `lsd --help` for the rest.
 
-To end up in the folder you browsed to, add this to your shell config:
+## Shell setup
 
-```sh
-lsdcd() {
-  local file; file=$(mktemp)
-  lsd --cwd-file "$file" "$@" && cd "$(cat "$file")"
-  rm -f "$file"
-}
-```
+To end up in the folder you browsed to when you quit, add one line to your
+shell config:
+
+| Shell | Line | File |
+| --- | --- | --- |
+| zsh | `eval "$(lsd --init zsh)"` | `~/.zshrc` |
+| bash | `eval "$(lsd --init bash)"` | `~/.bashrc` |
+| fish | `lsd --init fish \| source` | `~/.config/fish/config.fish` |
+
+It makes `lsd` a shell function that runs lsd and then moves your shell to
+the folder you were in when you quit. Quit with `Q` to stay where you were.
+Printing (`lsd -l`, `lsd data.json`, `lsd | head`) works as before.
 
 ## Browser keys
 
@@ -131,9 +136,11 @@ list inside lsd.
 | `yp` `yn` | Copy paths, names to the clipboard |
 | `r` `I` `A` | Rename, with the cursor at the extension, the start, the end |
 | `cw` `cc` | Replace the name and keep the extension, replace all of it |
+| `R` | Rename many in your editor. See [Rename many](#rename-many) |
 | `a` | New folder |
 | `X` | Extract an archive. See [Archives](#archives) |
 | `D` `Delete` | Move to the Trash |
+| `u` `Ctrl-r` | Undo, redo. See [Undo](#undo) |
 | `Space` | Quick Look |
 | `gd` `gD` | Focus the diff in the preview pane, show it full screen. See [Git](#git) |
 | `zi` `zl` `zc` `zg` | Icons, list, columns, gallery |
@@ -149,6 +156,7 @@ list inside lsd.
 | `gt` `gT` | Next, previous tab. `3gt` goes to the third |
 | `q` `:q` | Close the tab, or quit on the last one |
 | `ZZ` `ZQ` `:qa` | Quit, with every tab |
+| `Q` | Quit, and leave your shell where it was. See [Shell setup](#shell-setup) |
 
 The mouse works too. Click to select, double click to open, and click the
 toolbar, sidebar, path and prompts. Shift-click or Ctrl-click marks. Right
@@ -158,8 +166,34 @@ scrolls whatever is under it, the files or the preview.
 With two or more tabs, a tab bar shows under the toolbar. Click a tab to
 show it, or its `×` to close it. A middle click on a folder opens it in a new
 tab. Each tab keeps its own folder, history, view, sort and filter, and the
-clipboard is shared, so you can copy in one tab and paste in another. With
-`lsdcd`, the shell ends up in the folder of the tab you quit from.
+clipboard is shared, so you can copy in one tab and paste in another. With the
+[shell setup](#shell-setup), the shell ends up in the folder of the tab you quit from.
+
+## Rename many
+
+`R` opens the names of the marked items in your [editor](#editor), one per
+line. With nothing marked, it opens every item in the folder (or every match
+of the filter). Change the names, save and quit, and lsd renames them.
+
+lsd checks the whole list first and renames nothing if something is off: a
+line added or removed, an empty line, a name with `/`, two items with the same
+name, or a name another item in the folder already has. Swapping names works.
+Lines you leave alone stay as they are. `u` undoes the whole rename.
+
+## Undo
+
+`u` undoes the last file operation and `Ctrl-r` redoes it: renames (all of an
+`R` at once), cut and paste, copy and paste, new folders, extracting an
+archive and moving to the Trash.
+
+- Undoing a copy, or an extract, moves what it made to the Trash.
+- Undoing a new folder removes it, or moves it to the Trash if something is in
+  it now.
+- Undoing a move to the Trash puts the items back where they were.
+
+If the files changed since, for example an item was moved or its old name is
+taken, lsd says so and leaves everything as it is. lsd remembers what you did
+until you quit.
 
 ## Git
 

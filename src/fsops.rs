@@ -12,12 +12,16 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Moves items to the Trash (macOS) or the freedesktop trash (Linux).
-pub fn trash(paths: &[PathBuf]) -> io::Result<()> {
-    for path in paths {
-        trash::trash_item(path).map_err(|err| about(path, err))?;
-    }
-    Ok(())
+/// Moves an item to the Trash (macOS) or the freedesktop trash (Linux).
+/// Returns where it went, so it can be put back.
+pub fn trash(path: &Path) -> io::Result<PathBuf> {
+    trash::trash_item(path).map_err(|err| about(path, err))
+}
+
+/// Call after moving an item back out of the Trash: on Linux this drops its
+/// .trashinfo file, so the Trash no longer lists it.
+pub fn untrashed(trashed: &Path) {
+    trash::forget(trashed);
 }
 
 /// Copies items into `dest_dir`. Copying into the item's own folder gives
@@ -66,6 +70,22 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
         result => result?,
     }
     Ok(dest)
+}
+
+/// Moves `src` to exactly `dest`, which must not exist yet, across volumes too.
+pub fn move_to(src: &Path, dest: &Path) -> io::Result<()> {
+    match rename_noreplace(src, dest) {
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+            let meta = fs::symlink_metadata(src)?;
+            copy_item(src, dest, &meta)?;
+            if meta.is_dir() {
+                fs::remove_dir_all(src)
+            } else {
+                fs::remove_file(src)
+            }
+        }
+        result => result,
+    }
 }
 
 /// Creates "untitled folder" (or "untitled folder 2", ...) in `dir`.
@@ -163,17 +183,7 @@ fn move_one(src: &Path, dest_dir: &Path, dest_real: &Path) -> io::Result<PathBuf
     first_free(
         dest_dir,
         |n| numbered(stem, ext, n),
-        |dest| match rename_noreplace(src, dest) {
-            Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-                copy_item(src, dest, &meta)?;
-                if meta.is_dir() {
-                    fs::remove_dir_all(src)
-                } else {
-                    fs::remove_file(src)
-                }
-            }
-            result => result,
-        },
+        |dest| move_to(src, dest),
     )
 }
 
@@ -347,7 +357,7 @@ fn times(meta: &Metadata) -> io::Result<FileTimes> {
 
 /// Renames without ever replacing `to`; fails with `AlreadyExists` if it exists.
 #[cfg(target_os = "macos")]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (from_c, to_c) = (c_path(from)?, c_path(to)?);
     // SAFETY: both are valid NUL-terminated paths.
     if unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) } == 0 {
@@ -363,7 +373,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Renames without ever replacing `to`; fails with `AlreadyExists` if it exists.
 #[cfg(not(target_os = "macos"))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (from_c, to_c) = (c_path(from)?, c_path(to)?);
     // The raw syscall, since musl (which the release builds link) has no
     // renameat2 wrapper, and neither does glibc before 2.28.
@@ -786,5 +796,27 @@ pub(crate) mod tests {
         assert!(!file.exists());
         assert_eq!(in_trash.unwrap(), "throwaway");
         assert!(trashed.starts_with(std::env::var("HOME").unwrap()));
+    }
+
+    /// Trashes one throwaway file and puts it back. Ignored by default, like
+    /// the test above.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn puts_back_from_the_real_trash() {
+        let tmp = TempDir::new();
+        let file = tmp
+            .path()
+            .join(format!("lsd-put-back-test-{}.txt", std::process::id()));
+        fs::write(&file, "throwaway").unwrap();
+        let trashed = trash(&file).unwrap();
+        let moved = move_to(&trashed, &file);
+        if moved.is_err() {
+            let _ = fs::remove_file(&trashed);
+        }
+        moved.unwrap();
+        untrashed(&trashed);
+        assert!(!trashed.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "throwaway");
     }
 }

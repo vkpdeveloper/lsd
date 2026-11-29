@@ -81,6 +81,8 @@ pub struct Done {
     pub error: bool,
     /// Name to select once the folder reloads.
     pub select: Option<String>,
+    /// For undo: what the operation did, or how an undo went.
+    pub journal: Option<super::undo::Note>,
 }
 
 pub fn run_op(tx: &Sender<Msg>, op: impl FnOnce() -> Done + Send + 'static) {

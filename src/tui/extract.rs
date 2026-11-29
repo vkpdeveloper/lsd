@@ -23,6 +23,7 @@ use super::app::{App, Hit, Mode};
 use super::input::word_start;
 use super::theme::Theme;
 use super::ui::{edit_line, fill, keys, keys_at, text};
+use super::undo::{Action, Step};
 use super::work::{Done, Msg};
 use crate::{archive, fmt, fsops};
 
@@ -288,15 +289,23 @@ impl App {
                 let name = self.arc.job.take().map(|j| j.name).unwrap_or_default();
                 match result {
                     Ok(made) => {
-                        let Some(dest) = made.first() else { return };
+                        let Some(dest) = made.first().cloned() else {
+                            return;
+                        };
+                        // `u` moves what was extracted to the Trash.
+                        self.journal.record(Step {
+                            label: format!("extract of “{name}”"),
+                            action: Action::Trash(made),
+                        });
                         if dest.parent() == Some(self.cwd.as_path()) {
                             self.on_done(Done {
                                 text: format!("Extracted “{name}”"),
                                 error: false,
-                                select: Some(file_name(dest)),
+                                select: Some(file_name(&dest)),
+                                journal: None,
                             });
                         } else {
-                            self.say(format!("Extracted “{name}” to {}", tilde(dest)));
+                            self.say(format!("Extracted “{name}” to {}", tilde(&dest)));
                         }
                     }
                     Err(msg) => self.fail(msg),

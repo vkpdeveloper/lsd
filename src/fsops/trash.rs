@@ -64,6 +64,17 @@ pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
     freedesktop::trash(path, &freedesktop::data_home()?)
 }
 
+/// After `trashed` was moved back out of the Trash: macOS keeps no record
+/// to clean up.
+#[cfg(target_os = "macos")]
+pub fn forget(_trashed: &Path) {}
+
+/// After `trashed` was moved back out of the Trash: drops its .trashinfo file.
+#[cfg(not(target_os = "macos"))]
+pub fn forget(trashed: &Path) {
+    freedesktop::forget(trashed);
+}
+
 /// The freedesktop.org Trash spec, version 1.0:
 /// <https://specifications.freedesktop.org/trash-spec/1.0/>
 ///
@@ -150,6 +161,23 @@ mod freedesktop {
                     })
             },
         )
+    }
+
+    /// Removes the info file of an item that was in `<trash>/files`, once
+    /// the item is out again. Anything else is left alone.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn forget(trashed: &Path) {
+        let (Some(files), Some(name)) = (trashed.parent(), trashed.file_name()) else {
+            return;
+        };
+        let (Some(trash_dir), Some(b"files")) =
+            (files.parent(), files.file_name().map(|n| n.as_bytes()))
+        else {
+            return;
+        };
+        let mut info_name = name.to_os_string();
+        info_name.push(".trashinfo");
+        let _ = fs::remove_file(trash_dir.join("info").join(info_name));
     }
 
     /// Picks the trash for an item on device `dev`: the home trash when it is
@@ -274,6 +302,23 @@ mod freedesktop {
             assert_eq!(trashed, files.join("a 2"));
             assert_eq!(fs::read_to_string(files.join("a")).unwrap(), "stale");
             assert!(!data_home.join("Trash/info/a.trashinfo").exists());
+        }
+
+        #[test]
+        fn put_back_drops_the_info_file() {
+            let tmp = crate::fsops::tests::TempDir::new();
+            let data_home = tmp.path().join("data");
+            let item = tmp.path().join("report.pdf");
+            fs::write(&item, "pdf").unwrap();
+            let trashed = trash(&item, &data_home).unwrap();
+            let info = data_home.join("Trash/info/report.pdf.trashinfo");
+            assert!(info.exists());
+
+            crate::fsops::move_to(&trashed, &item).unwrap();
+            forget(&trashed);
+            assert_eq!(fs::read_to_string(&item).unwrap(), "pdf");
+            assert!(!info.exists());
+            assert!(!trashed.exists());
         }
 
         #[test]

@@ -14,7 +14,9 @@ mod kitty;
 mod leaf;
 mod meta;
 mod places;
+mod rename;
 mod setup;
+mod shell;
 mod term;
 mod thumb;
 mod tui;
@@ -103,16 +105,23 @@ struct Cli {
     #[arg(long, value_enum)]
     icons: Option<Icons>,
 
-    /// When browsing: write the final folder to this file on quit (for a `cd` wrapper).
+    /// When browsing: write the final folder to this file on quit with `q` (see --init).
     #[arg(long, value_name = "FILE")]
     cwd_file: Option<PathBuf>,
 
+    // The tasks below can't be `exclusive`: the function from --init adds
+    // --cwd-file to every command, `lsd --update` too. Only one runs.
+    /// Print a shell function that moves your shell to the folder you browsed
+    /// to, for `eval "$(lsd --init zsh)"` in ~/.zshrc.
+    #[arg(long, value_enum, value_name = "SHELL", group = "task")]
+    init: Option<shell::Shell>,
+
     /// Update lsd to the latest release.
-    #[arg(long, exclusive = true)]
+    #[arg(long, group = "task")]
     update: bool,
 
     /// Remove lsd and its thumbnail cache from this machine.
-    #[arg(long, exclusive = true)]
+    #[arg(long, group = "task")]
     uninstall: bool,
 }
 
@@ -120,7 +129,7 @@ impl Cli {
     /// Browse unless asked for a printed view, given several paths or a file
     /// (`lsd data.json` shows the file), or printing to a pipe.
     fn browse(&self, term: &Term) -> bool {
-        if self.interactive || self.cwd_file.is_some() {
+        if self.interactive {
             return true;
         }
         let printed = self.list || self.tree || self.gallery || self.one || self.print;
@@ -156,6 +165,10 @@ fn main() -> ExitCode {
         return thumb::web::helper(&args[1..]);
     }
     let cli = Cli::parse();
+    if let Some(shell) = cli.init {
+        print!("{}", shell::init(shell));
+        return ExitCode::SUCCESS;
+    }
     if cli.update {
         return setup::update();
     }
@@ -323,5 +336,29 @@ mod tests {
     #[test]
     fn cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    /// The function from --init passes --cwd-file to every command.
+    #[test]
+    fn cwd_file_does_not_force_browsing() {
+        let term = Term {
+            cols: 80,
+            rows: 24,
+            cell: (10, 20),
+            protocol: term::Protocol::Text,
+            truecolor: false,
+            tmux_hint: false,
+            tty: true,
+        };
+        let parse = |args: &[&str]| {
+            let wrapped = ["lsd", "--cwd-file", "/tmp/x"].iter().chain(args);
+            Cli::try_parse_from(wrapped).unwrap()
+        };
+        assert!(parse(&[]).browse(&term));
+        assert!(!parse(&["-l"]).browse(&term));
+        assert!(!parse(&["Cargo.toml"]).browse(&term));
+        assert!(!parse(&[]).browse(&Term { tty: false, ..term }));
+        assert!(parse(&["--update"]).update);
+        assert!(Cli::try_parse_from(["lsd", "--update", "--uninstall"]).is_err());
     }
 }

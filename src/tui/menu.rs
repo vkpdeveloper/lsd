@@ -36,6 +36,8 @@ pub enum Action {
     CopyPath,
     CopyName,
     Rename,
+    /// In the editor, when several items are marked.
+    RenameMany,
     NewFolder,
     Trash,
     Reveal,
@@ -75,7 +77,11 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
             if paste {
                 v.push(Paste);
             }
-            v.extend([CopyPath, CopyName, Rename, NewFolder, Trash, Reveal]);
+            v.extend([CopyPath, CopyName, Rename]);
+            if app.marks.len() > 1 {
+                v.push(RenameMany);
+            }
+            v.extend([NewFolder, Trash, Reveal]);
             v
         }
         None => {
@@ -108,6 +114,7 @@ fn label(app: &App, action: Action) -> String {
         Action::CopyPath => "Copy path",
         Action::CopyName => "Copy name",
         Action::Rename => "Rename",
+        Action::RenameMany => return format!("Rename {} items", app.marks.len()),
         Action::NewFolder => "New folder",
         Action::Trash => "Move to Trash",
         Action::Reveal => ui::REVEAL,
@@ -165,6 +172,10 @@ pub fn run(app: &mut App, i: usize) {
             app.copy_text(&paths, action == Action::CopyName);
         }
         Action::Rename => app.start_rename(RenameAt::Extension),
+        Action::RenameMany => {
+            let paths = app.targets();
+            app.start_bulk_rename(paths);
+        }
         Action::NewFolder => app.new_folder(),
         Action::Trash => {
             let paths = app.targets();

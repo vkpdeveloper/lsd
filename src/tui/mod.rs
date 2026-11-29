@@ -14,6 +14,7 @@ mod table;
 mod tabs;
 mod theme;
 mod ui;
+mod undo;
 mod views;
 mod work;
 
@@ -94,7 +95,10 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         tui.report_frames();
         tui.app.git.report();
     }
-    if let Some(file) = &opts.cwd_file {
+    // After `Q`, nothing is written, so the shell stays where it was.
+    if let Some(file) = &opts.cwd_file
+        && !tui.app.stay_put
+    {
         // A shell can't cd into an archive, only next to it.
         let cwd = tui.app.arc.outside(&tui.app.cwd);
         std::fs::write(file, cwd.as_os_str().as_encoded_bytes())
@@ -285,6 +289,7 @@ impl Tui {
                 format!("Leaf could not open “{name}”: {reason}")
             }),
             Handoff::Edit { editor, path } => editor::open(editor, path),
+            Handoff::Rename { editor, list, .. } => editor::open(editor, list),
         };
         enable_raw_mode()?;
         execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
@@ -294,6 +299,10 @@ impl Tui {
         terminal.clear()?;
         self.pics.forget();
         self.input.resume();
+        if let Handoff::Rename { list, items, .. } = handoff {
+            self.app.finish_bulk_rename(&list, items, result);
+            return Ok(());
+        }
         match result {
             Err(msg) => self.app.fail(msg),
             // The file may have changed: new size, date and git status.

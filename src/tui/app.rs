@@ -17,11 +17,12 @@ use super::input::Pending;
 use super::menu::Menu;
 use super::table::{self, Table};
 use super::tabs::Tabs;
+use super::undo::{self, Action, Journal, Note, Step};
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::places::{self, Place};
-use crate::{archive, doc, editor, fsops, leaf};
+use crate::{archive, doc, editor, fsops, leaf, rename};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -50,6 +51,12 @@ pub enum Handoff {
     Leaf { leaf: PathBuf, path: PathBuf },
     /// The editor, on a text file.
     Edit { editor: String, path: PathBuf },
+    /// The editor, on the names of `items` (`R`).
+    Rename {
+        editor: String,
+        list: PathBuf,
+        items: Vec<PathBuf>,
+    },
 }
 
 pub enum Mode {
@@ -239,7 +246,12 @@ pub struct App {
     pub git: Git,
     /// Archives gone inside, and the one unpacking.
     pub arc: Archives,
+    /// File operations of this session, for undo and redo.
+    pub journal: Journal,
     pub quit: bool,
+    /// Quit with `Q`: the folder is not written for `--cwd-file`, so the
+    /// shell stays where it was.
+    pub stay_put: bool,
     pub tabs: Tabs,
     tx: Sender<Msg>,
 }
@@ -301,7 +313,9 @@ impl App {
             checking: false,
             git: Git::new(tx.clone()),
             arc: Archives::new(tx.clone()),
+            journal: Journal::default(),
             quit: false,
+            stay_put: false,
             tabs: Tabs::default(),
             tx,
         };
@@ -999,24 +1013,59 @@ impl App {
             format!("Copying {what}")
         });
         work::run_op(&self.tx, move || {
-            let result = if cut {
-                fsops::move_into(&paths, &dest)
-            } else {
-                fsops::copy_into(&paths, &dest)
-            };
-            match result {
-                Ok(new) => Done {
+            // One item at a time, so what was done before an error can still
+            // be undone.
+            let mut done = Vec::new();
+            let mut failed = None;
+            for src in &paths {
+                let one = std::slice::from_ref(src);
+                let result = if cut {
+                    fsops::move_into(one, &dest)
+                } else {
+                    fsops::copy_into(one, &dest)
+                };
+                match result {
+                    Ok(new) => done.extend(new.into_iter().map(|new| (src.clone(), new))),
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+            }
+            let select = done
+                .first()
+                .and_then(|(_, new)| new.file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            // An item moved into the folder it was in stayed put.
+            done.retain(|(src, new)| src != new);
+            let journal = (!done.is_empty()).then(|| {
+                let srcs: Vec<_> = done.iter().map(|(src, _)| src.clone()).collect();
+                let (kind, action) = if cut {
+                    let back = done.into_iter().map(|(src, new)| (new, src)).collect();
+                    ("move", Action::Move(back))
+                } else {
+                    (
+                        "copy",
+                        Action::Trash(done.into_iter().map(|(_, new)| new).collect()),
+                    )
+                };
+                Note::Did(Step {
+                    label: format!("{kind} of {}", describe_items(&srcs)),
+                    action,
+                })
+            });
+            match failed {
+                None => Done {
                     text: format!("{} {what}", if cut { "Moved" } else { "Copied" }),
                     error: false,
-                    select: new
-                        .first()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().into_owned()),
+                    select,
+                    journal,
                 },
-                Err(err) => Done {
+                Some(err) => Done {
                     text: format!("Could not paste: {}", fsops::describe(&err)),
                     error: true,
                     select: None,
+                    journal,
                 },
             }
         });
@@ -1034,17 +1083,40 @@ impl App {
         for p in &paths {
             self.marks.remove(p);
         }
-        work::run_op(&self.tx, move || match fsops::trash(&paths) {
-            Ok(()) => Done {
-                text: format!("Moved {what} to the Trash"),
-                error: false,
-                select: None,
-            },
-            Err(err) => Done {
-                text: format!("Could not move to the Trash: {}", fsops::describe(&err)),
-                error: true,
-                select: None,
-            },
+        work::run_op(&self.tx, move || {
+            // (in the Trash, where it was), for undo.
+            let mut done = Vec::new();
+            let mut failed = None;
+            for path in paths {
+                match fsops::trash(&path) {
+                    Ok(trashed) => done.push((trashed, path)),
+                    Err(err) => {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+            }
+            let journal = (!done.is_empty()).then(|| {
+                let originals: Vec<_> = done.iter().map(|(_, path)| path.clone()).collect();
+                Note::Did(Step {
+                    label: format!("move to the Trash of {}", describe_items(&originals)),
+                    action: Action::PutBack(done),
+                })
+            });
+            match failed {
+                None => Done {
+                    text: format!("Moved {what} to the Trash"),
+                    error: false,
+                    select: None,
+                    journal,
+                },
+                Some(err) => Done {
+                    text: format!("Could not move to the Trash: {}", fsops::describe(&err)),
+                    error: true,
+                    select: None,
+                    journal,
+                },
+            }
         });
     }
 
@@ -1056,7 +1128,97 @@ impl App {
         if done.select.is_some() {
             self.pending = done.select;
         }
+        if let Some(note) = done.journal
+            && let Some(path) = self.journal.on_note(note)
+        {
+            // Undo selects what it changed, in whichever folder that is.
+            match (path.parent(), path.file_name()) {
+                (Some(dir), Some(name)) if dir == self.cwd => {
+                    self.pending = Some(name.to_string_lossy().into_owned());
+                }
+                _ => self.reveal(&path),
+            }
+        }
         self.load(self.cwd.clone());
+    }
+
+    /// `u` and `Ctrl-r`.
+    pub fn undo(&mut self, redo: bool) {
+        match self.journal.take(redo) {
+            Ok(step) => work::run_op(&self.tx, move || undo::run(step, redo)),
+            Err(why) => self.say(why),
+        }
+    }
+
+    /// `R`: the names of `items` in the editor. Saving the list renames them.
+    pub fn start_bulk_rename(&mut self, items: Vec<PathBuf>) {
+        if items.is_empty() || self.read_only("rename") {
+            return;
+        }
+        let Some(editor) = editor::command() else {
+            self.fail("No editor found. Set LSD_EDITOR or EDITOR");
+            return;
+        };
+        match rename::write_list(&items) {
+            Ok(list) => {
+                self.handoff = Some(Handoff::Rename {
+                    editor,
+                    list,
+                    items,
+                })
+            }
+            Err(why) => self.fail(format!("Can't rename these: {why}")),
+        }
+    }
+
+    /// Back from the editor: checks the list and renames, or says why not.
+    pub fn finish_bulk_rename(
+        &mut self,
+        list: &Path,
+        items: Vec<PathBuf>,
+        edited: Result<(), String>,
+    ) {
+        let text = edited.and_then(|()| std::fs::read(list).map_err(|e| fsops::describe(&e)));
+        let _ = std::fs::remove_file(list);
+        let pairs = match text.and_then(|text| rename::plan(&items, &text)) {
+            Ok(pairs) => pairs,
+            Err(why) => return self.fail(format!("Did not rename: {why}")),
+        };
+        if pairs.is_empty() {
+            return self.say("No names changed");
+        }
+        self.marks.clear();
+        // The selection follows its item to the new name.
+        let select = self
+            .current()
+            .and_then(|e| pairs.iter().find(|(old, _)| *old == e.path))
+            .map(|(_, new)| rename::name(new));
+        work::run_op(&self.tx, move || {
+            if let Err(err) = rename::apply(&pairs) {
+                return Done {
+                    text: format!("Did not rename: {}", fsops::describe(&err)),
+                    error: true,
+                    select: None,
+                    journal: None,
+                };
+            }
+            let olds: Vec<_> = pairs.iter().map(|(old, _)| old.clone()).collect();
+            let text = match pairs.as_slice() {
+                [(old, new)] => {
+                    format!("Renamed “{}” to “{}”", rename::name(old), rename::name(new))
+                }
+                many => format!("Renamed {} items", many.len()),
+            };
+            Done {
+                text,
+                error: false,
+                select,
+                journal: Some(Note::Did(Step {
+                    label: format!("rename of {}", describe_items(&olds)),
+                    action: Action::Move(pairs.into_iter().map(|(old, new)| (new, old)).collect()),
+                })),
+            }
+        });
     }
 
     pub fn start_rename(&mut self, at: RenameAt) {
@@ -1101,7 +1263,16 @@ impl App {
             return;
         }
         match fsops::rename(&r.path, name) {
-            Ok(new) => self.upsert(Some(&r.path), &new),
+            Ok(new) => {
+                self.journal.record(Step {
+                    label: format!(
+                        "rename of {}",
+                        describe_items(std::slice::from_ref(&r.path))
+                    ),
+                    action: Action::Move(vec![(new.clone(), r.path.clone())]),
+                });
+                self.upsert(Some(&r.path), &new)
+            }
             Err(err) => self.fail(format!("Could not rename: {}", fsops::describe(&err))),
         }
     }
@@ -1112,6 +1283,10 @@ impl App {
         }
         match fsops::new_folder(&self.cwd) {
             Ok(path) => {
+                self.journal.record(Step {
+                    label: format!("new folder {}", describe_items(std::slice::from_ref(&path))),
+                    action: Action::RemoveFolder(path.clone()),
+                });
                 if !self.filter.is_empty() {
                     self.set_filter(String::new());
                 }
@@ -1313,6 +1488,62 @@ mod tests {
         assert_eq!(follow(0, 15, 18, 40), 1);
         assert_eq!(follow(10, 12, 18, 40), 9);
         assert_eq!(follow(22, 39, 18, 40), 22);
+    }
+
+    /// Waits for the result of a file operation.
+    fn next_done(rx: &std::sync::mpsc::Receiver<Msg>) -> Done {
+        loop {
+            if let Msg::Done(done) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                return done;
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_rename_then_undo_and_redo() {
+        let tmp = crate::fsops::tests::TempDir::new();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(dir.clone(), None, Sort::default(), false, tx);
+        let items: Vec<_> = ["a", "b", "c"].map(|n| dir.join(n)).into();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+        // The editor swapped a and b, and left c alone.
+        let list = rename::write_list(&items).unwrap();
+        std::fs::write(&list, "b\na\nc\n").unwrap();
+        app.finish_bulk_rename(&list, items.clone(), Ok(()));
+        assert!(!list.exists(), "the list is removed");
+        let done = next_done(&rx);
+        assert_eq!(done.text, "Renamed 2 items");
+        app.on_done(done);
+        assert_eq!(
+            (read("a"), read("b"), read("c")),
+            ("b".into(), "a".into(), "c".into())
+        );
+
+        app.undo(false);
+        let done = next_done(&rx);
+        assert_eq!(done.text, "Undid rename of 2 items");
+        app.on_done(done);
+        assert_eq!((read("a"), read("b")), ("a".into(), "b".into()));
+
+        app.undo(true);
+        let done = next_done(&rx);
+        assert_eq!(done.text, "Redid rename of 2 items");
+        app.on_done(done);
+        assert_eq!((read("a"), read("b")), ("b".into(), "a".into()));
+
+        // A list that doesn't fit renames nothing.
+        let list = rename::write_list(&items).unwrap();
+        std::fs::write(&list, "x\nx\nc\n").unwrap();
+        app.finish_bulk_rename(&list, items, Ok(()));
+        let status = app.status.as_ref().unwrap();
+        assert!(status.error);
+        assert_eq!(status.text, "Did not rename: two lines say “x”");
+        assert_eq!((read("a"), read("b")), ("b".into(), "a".into()));
     }
 
     #[test]

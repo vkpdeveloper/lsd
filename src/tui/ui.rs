@@ -569,9 +569,11 @@ const HELP: &[(&str, &str)] = &[
     ("yp  yn", "Copy path, name"),
     ("r  I  A", "Rename"),
     ("cw  cc", "Replace name, all"),
+    ("R", "Rename many in your editor"),
     ("a", "New folder"),
     ("X", "Extract an archive"),
     ("D  Delete", "Move to Trash"),
+    ("u  Ctrl-r", "Undo, redo"),
     ("Space", "Quick Look"),
     ("gd", "Focus the diff"),
     ("gD", "Full-screen diff"),
@@ -590,6 +592,7 @@ const HELP: &[(&str, &str)] = &[
     ("gt  gT  3gt", "Next, previous, third tab"),
     ("q  :q", "Close tab, quit on the last"),
     ("ZZ  :qa", "Quit"),
+    ("Q", "Quit, shell stays put"),
 ];
 
 pub const REVEAL: &str = if cfg!(target_os = "macos") {

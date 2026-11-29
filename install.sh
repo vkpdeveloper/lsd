@@ -458,7 +458,7 @@ main() {
   install_leaf "$bin_dir"
   check_path "$bin_dir"
   say ""
-  say "  Done. Run ${BOLD}lsd${RESET} to list a folder, or ${BOLD}lsd -i${RESET} to browse it."
+  say "  Done. Run ${BOLD}lsd${RESET} to browse a folder, or ${BOLD}lsd -p${RESET} to print it."
 }
 
 main "$@"

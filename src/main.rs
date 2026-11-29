@@ -31,16 +31,20 @@ use term::Term;
 use thumb::Thumbnailer;
 use view::{Ctx, IconSize};
 
-/// ls + display: list files with real thumbnails, or browse them like Finder.
+/// ls + display: browse files like Finder, or list them with real thumbnails.
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Cli {
     /// Files or folders to show (default: the current folder).
     paths: Vec<PathBuf>,
 
-    /// Browse interactively, with preview, Quick Look and file operations.
+    /// Browse, even when lsd would print (the default for a folder in a terminal).
     #[arg(short, long)]
     interactive: bool,
+
+    /// Print the icon view instead of browsing.
+    #[arg(short, long, group = "view")]
+    print: bool,
 
     /// List view: small icons with Date Modified, Size and Kind columns.
     #[arg(short, long, group = "view")]
@@ -98,7 +102,7 @@ struct Cli {
     #[arg(long, value_enum)]
     icons: Option<Icons>,
 
-    /// With -i: write the final folder to this file on quit (for a `cd` wrapper).
+    /// When browsing: write the final folder to this file on quit (for a `cd` wrapper).
     #[arg(long, value_name = "FILE")]
     cwd_file: Option<PathBuf>,
 
@@ -112,6 +116,21 @@ struct Cli {
 }
 
 impl Cli {
+    /// Browse unless asked for a printed view, given several paths or a file
+    /// (`lsd data.json` shows the file), or printing to a pipe.
+    fn browse(&self, term: &Term) -> bool {
+        if self.interactive || self.cwd_file.is_some() {
+            return true;
+        }
+        let printed = self.list || self.tree || self.gallery || self.one || self.print;
+        let folder = match self.paths.as_slice() {
+            [] => true,
+            [path] => path.is_dir(),
+            _ => false,
+        };
+        term.tty && !printed && folder
+    }
+
     fn sort(&self) -> Sort {
         let key = self.sort.unwrap_or(if self.by_date {
             SortKey::Date
@@ -147,7 +166,7 @@ fn main() -> ExitCode {
         eprintln!("{}", term::TMUX_HINT);
     }
 
-    if cli.interactive {
+    if cli.browse(&term) {
         let start = cli
             .paths
             .first()

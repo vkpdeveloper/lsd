@@ -5,9 +5,9 @@
   </picture>
 </h1>
 
-`ls` + display. It lists files with real thumbnails, like a Finder window in
-your terminal. `lsd -i` opens a full browser with vim keys, a preview pane,
-Quick Look and file operations.
+`ls` + display. `lsd` opens a Finder window in your terminal: a full browser
+with vim keys, a preview pane, Quick Look and file operations. It also prints
+files with real thumbnails, like `ls`.
 
 - Thumbnails for pictures, videos, PDFs, book covers and app icons, from
   QuickLook on macOS and the freedesktop thumbnailers on Linux. Code and
@@ -76,14 +76,18 @@ Whichever comes first on your `PATH` wins.
 ## Use
 
 ```sh
-lsd                 # icon view of this folder
-lsd -l ~/Downloads  # list view: date modified, size, kind
-lsd -T -L 2         # tree, two levels deep
-lsd -g photos/      # gallery: a large preview of each item
+lsd                 # browse this folder
+lsd ~/Downloads     # browse another folder
+lsd -p              # print the icon view of this folder
+lsd -l ~/Downloads  # print the list view: date modified, size, kind
+lsd -T -L 2         # print a tree, two levels deep
+lsd -g photos/      # print a gallery: a large preview of each item
 lsd data.json       # one file: pretty-printed JSON, colored code
 lsd page.html       # one file: the page as a picture
-lsd -i              # browse
 ```
+
+lsd prints instead of browsing when you pass a view flag, more than one
+path or a file, or when its output goes to a pipe. `lsd -i` browses anyway.
 
 Sort with `-t` (date), `-S` (size), `-X` (kind), `-r` to reverse, and
 `--dirs-first`. `-a` shows hidden files, and `-s small|medium|large|huge` sets
@@ -94,7 +98,7 @@ To end up in the folder you browsed to, add this to your shell config:
 ```sh
 lsdcd() {
   local file; file=$(mktemp)
-  lsd -i --cwd-file "$file" "$@" && cd "$(cat "$file")"
+  lsd --cwd-file "$file" "$@" && cd "$(cat "$file")"
   rm -f "$file"
 }
 ```

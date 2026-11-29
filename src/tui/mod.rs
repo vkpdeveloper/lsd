@@ -1,4 +1,4 @@
-//! The interactive browser (`lsd -i`): a Finder window in the terminal.
+//! The interactive browser (`lsd`): a Finder window in the terminal.
 //!
 //! One thread draws. Input, folder reads, thumbnails and metadata arrive as
 //! messages on one channel; each burst of messages leads to at most one frame,

@@ -142,12 +142,21 @@ list inside lsd.
 | `s` `S` | Sort by, reverse |
 | `O` | Show in Finder |
 | `:cd path`, `:12` | Go to a folder, to item 12 |
-| `q` `ZZ` `:q` | Quit |
+| `t` | New tab on this folder |
+| `gt` `gT` | Next, previous tab. `3gt` goes to the third |
+| `q` `:q` | Close the tab, or quit on the last one |
+| `ZZ` `ZQ` `:qa` | Quit, with every tab |
 
 The mouse works too. Click to select, double click to open, and click the
 toolbar, sidebar, path and prompts. Shift-click or Ctrl-click marks. Right
 click opens a menu for the item, or for the folder on empty space. The wheel
 scrolls whatever is under it, the files or the preview.
+
+With two or more tabs, a tab bar shows under the toolbar. Click a tab to
+show it, or its `×` to close it. A middle click on a folder opens it in a new
+tab. Each tab keeps its own folder, history, view, sort and filter, and the
+clipboard is shared, so you can copy in one tab and paste in another. With
+`lsdcd`, the shell ends up in the folder of the tab you quit from.
 
 ## Git
 

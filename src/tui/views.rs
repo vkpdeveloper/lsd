@@ -387,7 +387,7 @@ fn small_icon(buf: &mut Buffer, cx: &mut Ctx, x: u16, y: u16, e: &Entry, bg: Col
 /// folder's contents or the selected file's preview.
 pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
-    let parent = app.cwd.parent().map(|p| p.to_path_buf());
+    let parent = app.arc.up(&app.cwd);
     let show_parent = area.width >= 70 && parent.is_some();
     let pw = if show_parent {
         (area.width / 4).clamp(18, 34)
@@ -407,13 +407,9 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         ..area
     };
 
-    if let (true, Some(parent)) = (show_parent, &parent) {
+    if let (true, Some((parent, name))) = (show_parent, &parent) {
         if let Some(list) = app.dir(parent) {
-            let name = app
-                .cwd
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned());
-            let name = name.as_deref();
+            let name = Some(name.as_str());
             column(buf, cx, parent_rect, &list, app.hidden, name, &mut app.hits);
         }
         vline(buf, parent_rect.right(), area, th.faint);

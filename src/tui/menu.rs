@@ -11,6 +11,7 @@ use super::app::{App, Hit, Mode, RenameAt};
 use super::tabs;
 use super::theme::Theme;
 use super::ui::{self, fill, text};
+use crate::archive;
 use crate::entry::SortKey;
 use crate::fmt;
 
@@ -28,6 +29,7 @@ pub enum Action {
     OpenInNewTab,
     OpenDefault,
     QuickLook,
+    Extract,
     Copy,
     Cut,
     Paste,
@@ -62,7 +64,14 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
             {
                 v.push(OpenInNewTab);
             }
-            v.extend([OpenDefault, QuickLook, Copy, Cut]);
+            v.extend([OpenDefault, QuickLook]);
+            if app
+                .current()
+                .is_some_and(|e| !e.is_dir && archive::kind(&e.name).is_some())
+            {
+                v.push(Extract);
+            }
+            v.extend([Copy, Cut]);
             if paste {
                 v.push(Paste);
             }
@@ -92,6 +101,7 @@ fn label(app: &App, action: Action) -> String {
         Action::OpenInNewTab => "Open in New Tab",
         Action::OpenDefault => "Open in default app",
         Action::QuickLook => "Quick Look",
+        Action::Extract => "Extract to…",
         Action::Copy => "Copy",
         Action::Cut => "Cut",
         Action::Paste => "Paste",
@@ -144,6 +154,7 @@ pub fn run(app: &mut App, i: usize) {
                 app.mode = Mode::QuickLook;
             }
         }
+        Action::Extract => app.extract_prompt(),
         Action::Copy | Action::Cut => {
             let paths = app.targets();
             app.set_clip(paths, action == Action::Cut);

@@ -5,6 +5,7 @@
 //! and nothing redraws unless something changed.
 
 mod app;
+mod extract;
 mod git;
 mod input;
 mod menu;
@@ -94,7 +95,9 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         tui.app.git.report();
     }
     if let Some(file) = &opts.cwd_file {
-        std::fs::write(file, tui.app.cwd.as_os_str().as_encoded_bytes())
+        // A shell can't cd into an archive, only next to it.
+        let cwd = tui.app.arc.outside(&tui.app.cwd);
+        std::fs::write(file, cwd.as_os_str().as_encoded_bytes())
             .with_context(|| format!("{}", file.display()))?;
     }
     result
@@ -323,6 +326,10 @@ impl Tui {
             }
             Msg::Diff(key, doc) => {
                 self.app.git.on_diff(key, doc);
+                true
+            }
+            Msg::Archive(event) => {
+                self.app.on_archive(event);
                 true
             }
             Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) => true,

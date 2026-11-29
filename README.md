@@ -13,6 +13,8 @@ files with real thumbnails, like `ls`.
   QuickLook on macOS and the freedesktop thumbnailers on Linux. Code and
   JSON preview as colored text, and Markdown as formatted text.
 - `.env` files preview with their values hidden. Press `zv` to show them.
+- Archives open like folders: `.zip`, `.tar`, and `.tar` with gzip, bzip2,
+  xz or zstd. `X` extracts one. See [Archives](#archives).
 - CSV and TSV files open as a table you can scroll, sort, search and edit.
   See [Tables](#tables).
 - Web pages preview as the page itself, drawn by WebKit on macOS and by
@@ -118,7 +120,7 @@ list inside lsd.
 | `0` `$` | Start, end of a row of icons |
 | `f`x `F`x `;` `,` | Next, previous name starting with x |
 | `/` | Filter. `n` and `N` find the last filter again |
-| `Enter` | Open: folders in place, CSV files as a table, documents in Leaf, text and code in your editor, the rest in their app |
+| `Enter` | Open: folders and archives in place, CSV files as a table, documents in Leaf, text and code in your editor, the rest in their app |
 | `gx` | Open in the default app |
 | `-` `Backspace` | Enclosing folder |
 | `Ctrl-o` `Ctrl-i`, `[` `]` | Back, forward |
@@ -130,6 +132,7 @@ list inside lsd.
 | `r` `I` `A` | Rename, with the cursor at the extension, the start, the end |
 | `cw` `cc` | Replace the name and keep the extension, replace all of it |
 | `a` | New folder |
+| `X` | Extract an archive. See [Archives](#archives) |
 | `D` `Delete` | Move to the Trash |
 | `Space` | Quick Look |
 | `gd` `gD` | Focus the diff in the preview pane, show it full screen. See [Git](#git) |
@@ -194,6 +197,35 @@ folder anymore, so only the folder's mark shows them.
 
 Diffs longer than 20,000 lines show their first 20,000. Plain `lsd` and
 `lsd -l` don't ask git, so they stay as fast as `ls`.
+
+## Archives
+
+`Enter` or `l` on an archive goes inside it, like a folder: `.zip`, `.tar`,
+`.tar.gz` (`.tgz`), `.tar.bz2` (`.tbz2`), `.tar.xz` (`.txz`) and `.tar.zst`
+(`.tzst`). The path bar shows the archive as part of the path, every view,
+preview and Quick Look works inside, and `yy` copies items out to paste with
+`p` in another folder. Nothing inside can be renamed, deleted, cut or added
+to. Going up from the top of the archive takes you back to its folder. `gx`
+still opens the archive in its usual app.
+
+To go inside, lsd unpacks the archive in the background into its cache
+folder, and shows how far it got at the bottom. It keeps 2 GB of these and
+drops the ones used longest ago. An archive that changed is unpacked again.
+Archives over 1 GB, or over 100,000 items, are too large to go inside:
+extract them instead.
+
+`X`, or "Extract to…" in the right-click menu, extracts the selected archive
+into a new folder next to it, named after it: `photos.zip` gives `photos`,
+or `photos 2` when that is taken. When the archive holds a single folder,
+you get that folder's contents, not a folder in a folder. Edit the path
+before pressing `Enter`, with `Tab` to complete folder names, or press `Esc`
+to cancel. You can keep browsing while it extracts, and press `X` again to
+stop it. When it's done, the new folder is selected.
+
+Items that would land outside the folder, and links that point outside it,
+are refused, so a hostile archive can't write anywhere else. Files keep
+their modified times and permissions, including the executable bit.
+Password protected zips, 7z and RAR files aren't supported.
 
 ## Tables
 

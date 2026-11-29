@@ -1,3 +1,4 @@
+mod archive;
 mod diacritics;
 mod doc;
 mod editor;

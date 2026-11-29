@@ -37,6 +37,9 @@ pub enum Msg {
     ),
     Diff(super::git::DiffKey, Option<Box<super::git::DiffDoc>>),
     Archive(super::extract::Event),
+    /// From a database explorer's worker, by explorer id.
+    Db(u64, super::db::Reply),
+    DbPreview(super::db::PreviewKey, super::db::Look),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.
@@ -236,6 +239,8 @@ pub enum Lookup {
 pub struct Loader {
     /// Show the values in environment files.
     pub reveal: bool,
+    /// Databases in the preview pane.
+    pub db: super::db::Previews,
     shared: Shared,
     thumbnailer: Thumbnailer,
     thumbs: HashMap<ThumbKey, Option<Thumb>>,
@@ -273,6 +278,7 @@ impl Loader {
         }
         Loader {
             reveal: false,
+            db: super::db::Previews::new(tx.clone()),
             shared,
             thumbnailer,
             thumbs: HashMap::new(),
@@ -433,6 +439,11 @@ impl Loader {
             Msg::Info(key, info) => {
                 self.note(JobKey::Info(key.clone()));
                 self.infos.insert(key, Rc::new(info));
+                None
+            }
+            Msg::DbPreview(key, look) => {
+                self.db.store(key, look);
+                self.redraw = true;
                 None
             }
             other => Some(other),

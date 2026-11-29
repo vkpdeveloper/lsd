@@ -17,6 +17,8 @@ files with real thumbnails, like `ls`.
   xz or zstd. `X` extracts one. See [Archives](#archives).
 - CSV and TSV files open as a table you can scroll, sort, search and edit.
   See [Tables](#tables).
+- SQLite databases open in an explorer: browse tables, edit rows, and run SQL
+  with completion. See [Databases](#databases).
 - Web pages preview as the page itself, drawn by WebKit on macOS and by
   Chrome, Chromium, Brave or Edge on Linux (`chrome-headless-shell` is
   fastest). They load only files from the page's own folder and never touch
@@ -125,7 +127,7 @@ list inside lsd.
 | `0` `$` | Start, end of a row of icons |
 | `f`x `F`x `;` `,` | Next, previous name starting with x |
 | `/` | Filter. `n` and `N` find the last filter again |
-| `Enter` | Open: folders and archives in place, CSV files as a table, documents in Leaf, text and code in your editor, the rest in their app |
+| `Enter` | Open: folders and archives in place, CSV files as a table, SQLite databases in the explorer, documents in Leaf, text and code in your editor, the rest in their app |
 | `gx` | Open in the default app |
 | `-` `Backspace` | Enclosing folder |
 | `Ctrl-o` `Ctrl-i`, `[` `]` | Back, forward |
@@ -287,6 +289,47 @@ Click a cell to select it, and scroll to move up and down. Saving rewrites
 only the rows you changed: the others keep their exact bytes, quotes and line
 endings. Sorting changes the view, not the file. Files over 256 MB open in
 their usual app.
+
+## Databases
+
+`Enter` on a SQLite database opens it in an explorer, whatever the file is
+called. Its tables and views are on the left with their row counts, and the
+selected one fills the grid, with the same keys as [Tables](#tables). Rows
+load a page at a time, so a table with millions of rows opens at once. Column
+headers show their types, `NULL` is shown slanted and dim so it never looks
+like empty text, and BLOBs show their size. In the preview pane a database
+lists its tables, their row counts and columns.
+
+lsd opens the database read only. It writes only when you save edits or run
+a statement that changes something, and only then opens it for writing. If
+another app holds a lock, lsd says so after two seconds instead of waiting.
+
+| Keys | |
+| --- | --- |
+| `h` `j` `k` `l`, `gg` `G`, `0` `$` | Move, as in a table. `h` from the first column goes to the list of tables |
+| `J` `K` | Next, previous table |
+| `s`, `/` `n` `N` | Sort by the column, search |
+| `Enter` `i` | Edit the cell. `Ctrl-n` sets it to `NULL` |
+| `o` | Add a row |
+| `dd` | Delete the row, or keep it again |
+| `Ctrl-s` | Save every change in one transaction |
+| `e` `E` | Show the SQL editor, hide it |
+| `Ctrl-r` `F5` | Run the statement under the cursor |
+| `Tab`, `Ctrl-n` `Ctrl-p` | Take a completion, pick another. `Ctrl-Space` shows them |
+| `Up` `Down` | Earlier statements, from the first or last line |
+| `Esc` `Ctrl-c` | Stop a running query; leave the editor |
+| `?` | These keys |
+| `q` `Esc` | Back to the files. With unsaved edits, lsd asks first |
+
+Edits stay pending, marked in the grid, until `Ctrl-s` saves them all
+together or none of them. Numbers typed into number columns stay numbers.
+Only tables whose rows can be told apart (by their rowid or primary key) can
+be edited: views and query results are read only. Completion knows the
+keywords, functions, tables, columns with their types, and aliases, and
+offers what fits where the cursor is: tables after `FROM` or `JOIN`, a
+table's columns after `alias.`, the columns in scope after `SELECT` or
+`WHERE`. Results of a `SELECT` page and sort like a table. A statement that
+changes rows says how many and reloads the tables.
 
 ## Leaf
 

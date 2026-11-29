@@ -23,6 +23,7 @@ libc = "0.2"
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "column_decltype"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
 tar = { version = "0.4", default-features = false }

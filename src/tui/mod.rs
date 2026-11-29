@@ -5,6 +5,7 @@
 //! and nothing redraws unless something changed.
 
 mod app;
+mod db;
 mod extract;
 mod git;
 mod input;
@@ -341,7 +342,8 @@ impl Tui {
                 self.app.on_archive(event);
                 true
             }
-            Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) => true,
+            Msg::Db(id, reply) => self.app.on_db(id, reply),
+            Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) | Msg::DbPreview(..) => true,
         }
     }
 

@@ -9,6 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
 use super::app::{self, App, Hit, Mode};
+use super::db;
 use super::git;
 use super::theme::Theme;
 use super::ui::{
@@ -683,16 +684,20 @@ fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx)
     if area.width < 8 || area.height < 4 {
         return;
     }
-    let pic_h = cx
-        .pics
-        .square_rows(area.width)
-        .min(area.height * 2 / 5)
-        .max(3);
+    let brief = if cx.settled { cx.load.db.look(e) } else { None };
+    let pic_h = match brief {
+        // A database lists its tables where a picture would go.
+        Some(_) => area.height * 3 / 5,
+        None => cx.pics.square_rows(area.width).min(area.height * 2 / 5),
+    }
+    .max(3);
     let pic = Rect {
         height: pic_h,
         ..area
     };
-    if cx.settled && !page(buf, cx, pic, e, true) && !scrolled_text(buf, pic, app, e, cx) {
+    if let Some(brief) = brief {
+        db::draw_brief(buf, pic, brief, th);
+    } else if cx.settled && !page(buf, cx, pic, e, true) && !scrolled_text(buf, pic, app, e, cx) {
         picture(buf, cx, pic, e, true);
     }
 

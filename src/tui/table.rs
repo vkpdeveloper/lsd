@@ -4,6 +4,7 @@
 //! The whole file is read into memory. Rows that were not changed are saved
 //! as the exact bytes they were read from, so a save touches only the edits.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fs;
 use std::ops::Range;
@@ -66,13 +67,13 @@ impl Row {
 }
 
 #[derive(Default)]
-struct Field {
-    text: Vec<char>,
-    cursor: usize,
+pub(super) struct Field {
+    pub(super) text: Vec<char>,
+    pub(super) cursor: usize,
 }
 
 impl Field {
-    fn new(s: &str) -> Field {
+    pub(super) fn new(s: &str) -> Field {
         let text: Vec<char> = s.chars().collect();
         Field {
             cursor: text.len(),
@@ -80,11 +81,11 @@ impl Field {
         }
     }
 
-    fn value(&self) -> String {
+    pub(super) fn value(&self) -> String {
         self.text.iter().collect()
     }
 
-    fn key(&mut self, k: KeyEvent) {
+    pub(super) fn key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
@@ -156,11 +157,8 @@ pub struct Table {
     numeric: Vec<bool>,
     /// Data rows (indices into `rows`, from 1) in the order shown.
     order: Vec<usize>,
-    /// Index into `order`.
-    row: usize,
-    col: usize,
-    top: usize,
-    left: usize,
+    /// The cursor's row is an index into `order`.
+    grid: Grid,
     sort: Option<(usize, bool)>,
     query: String,
     input: Input,
@@ -171,14 +169,6 @@ pub struct Table {
     pending: Option<char>,
     /// The keys panel is open.
     keys: bool,
-    /// The view follows the cursor with a margin. Off after a click, so the
-    /// row under the pointer does not move away.
-    follow: bool,
-    /// From the last draw: rows on screen, where the body starts, and the
-    /// span of each column drawn, for scrolling and clicks.
-    page: usize,
-    body: Rect,
-    spans: Vec<(u16, u16, usize)>,
 }
 
 impl Table {
@@ -262,10 +252,7 @@ impl Table {
             cols,
             widths: Vec::new(),
             numeric: Vec::new(),
-            row: 0,
-            col: 0,
-            top: 0,
-            left: 0,
+            grid: Grid::new(),
             sort: None,
             query: String::new(),
             input: Input::None,
@@ -274,10 +261,6 @@ impl Table {
             status: None,
             pending: None,
             keys: false,
-            follow: true,
-            page: 1,
-            body: Rect::default(),
-            spans: Vec::new(),
         };
         table.widths = (0..cols).map(|c| table.width_of(c)).collect();
         table.numeric = (0..cols).map(|c| table.is_numeric(c)).collect();
@@ -313,14 +296,14 @@ impl Table {
 
     /// The data row under the cursor, as an index into `rows`.
     fn current(&self) -> Option<usize> {
-        self.order.get(self.row).copied()
+        self.order.get(self.grid.row).copied()
     }
 
     // Keys
 
     pub fn key(&mut self, k: KeyEvent) -> Outcome {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        self.follow = true;
+        self.grid.follow = true;
         if self.keys {
             self.keys = false;
             return Outcome::Stay;
@@ -347,8 +330,8 @@ impl Table {
                         let value = field.value();
                         self.input = Input::None;
                         self.set(value);
-                        if k.code == KeyCode::Tab && self.col + 1 < self.cols {
-                            self.col += 1;
+                        if k.code == KeyCode::Tab && self.grid.col + 1 < self.cols {
+                            self.grid.col += 1;
                             self.edit();
                         }
                     }
@@ -378,8 +361,8 @@ impl Table {
         }
 
         let pending = self.pending.take();
-        let half = (self.page / 2).max(1) as isize;
-        let page = self.page.max(1) as isize;
+        let half = (self.grid.page / 2).max(1) as isize;
+        let page = self.grid.page.max(1) as isize;
         use KeyCode::*;
         match (k.code, ctrl, pending) {
             (Char('c'), true, _) | (Char('q'), false, _) | (Esc, _, _) => return self.leave(),
@@ -389,15 +372,15 @@ impl Table {
             (Char('j'), false, _) | (Down, _, _) | (Char('n'), true, _) => self.down(1),
             (Char('k'), false, _) | (Up, _, _) | (Char('p'), true, _) => self.down(-1),
             (Char('h'), false, _) | (Left, _, _) | (BackTab, _, _) => {
-                self.col = self.col.saturating_sub(1)
+                self.grid.col = self.grid.col.saturating_sub(1)
             }
             (Char('l'), false, _) | (Right, _, _) | (Tab, _, _) => {
-                self.col = (self.col + 1).min(self.cols.saturating_sub(1))
+                self.grid.col = (self.grid.col + 1).min(self.cols.saturating_sub(1))
             }
-            (Char('0' | '^'), false, _) | (Home, _, _) => self.col = 0,
-            (Char('$'), false, _) | (End, _, _) => self.col = self.cols.saturating_sub(1),
-            (Char('g'), false, Some('g')) => self.row = 0,
-            (Char('G'), false, _) => self.row = self.order.len().saturating_sub(1),
+            (Char('0' | '^'), false, _) | (Home, _, _) => self.grid.col = 0,
+            (Char('$'), false, _) | (End, _, _) => self.grid.col = self.cols.saturating_sub(1),
+            (Char('g'), false, Some('g')) => self.grid.row = 0,
+            (Char('G'), false, _) => self.grid.row = self.order.len().saturating_sub(1),
             (Char('d'), true, _) => self.down(half),
             (Char('u'), true, _) => self.down(-half),
             (Char('f'), true, _) | (PageDown, _, _) | (Char(' '), false, _) => self.down(page),
@@ -427,40 +410,28 @@ impl Table {
             }
             return false;
         }
-        self.follow = false;
-        let before = (self.row, self.col);
+        self.grid.follow = false;
+        let before = (self.grid.row, self.grid.col);
         match m.kind {
             MouseEventKind::ScrollDown => self.down(3),
             MouseEventKind::ScrollUp => self.down(-3),
             MouseEventKind::ScrollRight => {
-                self.col = (self.col + 1).min(self.cols.saturating_sub(1))
+                self.grid.col = (self.grid.col + 1).min(self.cols.saturating_sub(1))
             }
-            MouseEventKind::ScrollLeft => self.col = self.col.saturating_sub(1),
-            MouseEventKind::Down(MouseButton::Left) if matches!(self.input, Input::None) => {
-                let pos = Position::new(m.column, m.row);
-                if !self.body.contains(pos) {
-                    return false;
-                }
-                let row = self.top + (m.row - self.body.y) as usize;
-                if row < self.order.len() {
-                    self.row = row;
-                }
-                if let Some(&(_, _, c)) = self
-                    .spans
-                    .iter()
-                    .find(|(x, w, _)| (*x..x + w).contains(&m.column))
-                {
-                    self.col = c;
-                }
+            MouseEventKind::ScrollLeft => self.grid.col = self.grid.col.saturating_sub(1),
+            MouseEventKind::Down(MouseButton::Left)
+                if matches!(self.input, Input::None)
+                    && !self.grid.click(m.column, m.row, self.order.len()) =>
+            {
+                return false;
             }
             _ => {}
         }
-        (self.row, self.col) != before
+        (self.grid.row, self.grid.col) != before
     }
 
     fn down(&mut self, by: isize) {
-        let last = self.order.len().saturating_sub(1);
-        self.row = self.row.saturating_add_signed(by).min(last);
+        self.grid.down(by, self.order.len());
     }
 
     fn leave(&mut self) -> Outcome {
@@ -476,7 +447,7 @@ impl Table {
         if self.cols == 0 {
             return;
         }
-        let c = self.col;
+        let c = self.grid.col;
         self.sort = match self.sort {
             Some((s, false)) if s == c => Some((c, true)),
             Some((s, true)) if s == c => None,
@@ -488,7 +459,7 @@ impl Table {
     /// Puts the rows in the order `sort` asks for and goes to the first.
     /// Empty cells go last either way; ties keep file order.
     fn resort(&mut self) {
-        self.row = 0;
+        self.grid.row = 0;
         let rows = &self.rows;
         let all = 1..rows.len();
         self.order = match self.sort {
@@ -530,7 +501,7 @@ impl Table {
             return;
         }
         let total = self.order.len() * self.cols;
-        let here = self.row * self.cols + self.col;
+        let here = self.grid.row * self.cols + self.grid.col;
         let found = (0..total)
             .map(|i| {
                 let step = i + usize::from(skip);
@@ -543,8 +514,8 @@ impl Table {
             .find(|&p| self.matches(self.rows[self.order[p / self.cols]].cell(p % self.cols)));
         match found {
             Some(p) => {
-                self.row = p / self.cols;
-                self.col = p % self.cols;
+                self.grid.row = p / self.cols;
+                self.grid.col = p % self.cols;
                 if !skip {
                     let count = self.order.iter().fold(0, |n, &r| {
                         n + (0..self.cols)
@@ -580,14 +551,14 @@ impl Table {
         if self.cols == 0 || !self.writable() {
             return;
         }
-        self.input = Input::Edit(Field::new(self.rows[r].cell(self.col)));
+        self.input = Input::Edit(Field::new(self.rows[r].cell(self.grid.col)));
     }
 
     /// Sets the cell under the cursor. The order stays as it is until the
     /// next sort, so the row does not jump away while it is being edited.
     fn set(&mut self, value: String) {
         let Some(r) = self.current() else { return };
-        let (c, row) = (self.col, &mut self.rows[r]);
+        let (c, row) = (self.grid.col, &mut self.rows[r]);
         if row.cell(c) == value {
             return;
         }
@@ -625,13 +596,13 @@ impl Table {
             }
         }
         let pos = if above || self.order.is_empty() {
-            self.row
+            self.grid.row
         } else {
-            self.row + 1
+            self.grid.row + 1
         };
         self.order.insert(pos, at);
-        self.row = pos;
-        self.col = 0;
+        self.grid.row = pos;
+        self.grid.col = 0;
         self.dirty = true;
         self.edit();
     }
@@ -642,7 +613,7 @@ impl Table {
             return;
         }
         self.rows.remove(r);
-        self.order.remove(self.row);
+        self.order.remove(self.grid.row);
         for o in &mut self.order {
             if *o > r {
                 *o -= 1;
@@ -778,7 +749,10 @@ impl Table {
         if self.rows.is_empty() {
             centered(buf, grid, "Empty file", th.faint);
         } else {
-            self.draw_grid(buf, grid, th);
+            // Out for the draw, which reads the rest of the table.
+            let mut g = std::mem::take(&mut self.grid);
+            g.draw(buf, grid, th, self, self.sort);
+            self.grid = g;
         }
         if self.keys {
             help(buf, area, KEYS, th);
@@ -788,7 +762,7 @@ impl Table {
     /// The bottom line: on the left the field being typed, a message, or the
     /// whole of the cell under the cursor; on the right the keys that apply.
     fn draw_line(&self, buf: &mut Buffer, area: Rect, th: &Theme) {
-        let position = format!("Row {} of {}", self.row + 1, self.order.len());
+        let position = format!("Row {} of {}", self.grid.row + 1, self.order.len());
         let pairs: &[(&str, &str)] = match self.input {
             Input::Edit(_) => &[
                 ("Enter", "Save cell"),
@@ -832,7 +806,7 @@ impl Table {
             }
             Input::Edit(f) => {
                 let style = th.accent.add_modifier(Modifier::BOLD);
-                let field = label(&self.header(self.col), style, buf);
+                let field = label(&self.header(self.grid.col), style, buf);
                 edit_line(buf, field, &f.text, f.cursor, true, Style::new());
             }
             Input::Leave => {
@@ -853,8 +827,8 @@ impl Table {
                 } else if let Some(r) = self.current()
                     && self.cols > 0
                 {
-                    let field = label(&self.header(self.col), th.dim, buf);
-                    let value = shown(self.rows[r].cell(self.col));
+                    let field = label(&self.header(self.grid.col), th.dim, buf);
+                    let value = shown(self.rows[r].cell(self.grid.col));
                     text(buf, field.x, field.y, &value, field.width, Style::new());
                 }
             }
@@ -867,55 +841,186 @@ impl Table {
             _ => format!("Column {}", c + 1),
         }
     }
+}
+
+impl Cells for Table {
+    fn rows(&self) -> usize {
+        self.order.len()
+    }
+
+    fn cols(&self) -> usize {
+        self.cols
+    }
+
+    fn width(&self, c: usize) -> usize {
+        self.widths[c]
+    }
+
+    fn numeric(&self, c: usize) -> bool {
+        self.numeric[c]
+    }
+
+    fn title(&self, c: usize) -> Cow<'_, str> {
+        shown(self.rows[0].cell(c))
+    }
+
+    fn label(&self, row: usize) -> String {
+        self.order[row].to_string()
+    }
+
+    fn gutter(&self) -> usize {
+        (self.rows.len().max(2) - 1).to_string().len()
+    }
+
+    fn value(&self, row: usize, c: usize, _: &Theme) -> (Cow<'_, str>, Style) {
+        (shown(self.rows[self.order[row]].cell(c)), Style::new())
+    }
+
+    fn found(&self, row: usize, c: usize) -> bool {
+        self.matches(self.rows[self.order[row]].cell(c))
+    }
+}
+
+/// What a [`Grid`] shows: a CSV file's rows, or a database's.
+pub trait Cells {
+    /// Rows, in the order shown.
+    fn rows(&self) -> usize;
+    fn cols(&self) -> usize;
+    /// Columns drawn for `c`, at most [`MAX_COL_W`].
+    fn width(&self, c: usize) -> usize;
+    /// Right-aligned.
+    fn numeric(&self, c: usize) -> bool;
+    fn title(&self, c: usize) -> Cow<'_, str>;
+    /// Dimmed after the title when there is room, like a column's type.
+    fn kind(&self, _c: usize) -> &str {
+        ""
+    }
+    /// The row's number in the gutter.
+    fn label(&self, row: usize) -> String;
+    /// Digits of the widest label.
+    fn gutter(&self) -> usize;
+    /// A cell on one line, and its style when it is not selected.
+    fn value(&self, row: usize, c: usize, th: &Theme) -> (Cow<'_, str>, Style);
+    /// Matches the search.
+    fn found(&self, row: usize, c: usize) -> bool;
+}
+
+/// The cursor and scroll position of a table on screen, and where its last
+/// draw put things. The CSV viewer and the database explorer share it.
+#[derive(Default)]
+pub struct Grid {
+    pub row: usize,
+    pub col: usize,
+    top: usize,
+    left: usize,
+    /// The view follows the cursor with a margin. Off after a click, so the
+    /// row under the pointer does not move away.
+    pub follow: bool,
+    /// From the last draw: rows on screen, where the body starts, and the
+    /// span of each column drawn, for scrolling and clicks.
+    pub page: usize,
+    body: Rect,
+    spans: Vec<(u16, u16, usize)>,
+}
+
+impl Grid {
+    pub fn new() -> Grid {
+        Grid {
+            follow: true,
+            page: 1,
+            ..Grid::default()
+        }
+    }
+
+    pub fn down(&mut self, by: isize, rows: usize) {
+        let last = rows.saturating_sub(1);
+        self.row = self.row.saturating_add_signed(by).min(last);
+    }
+
+    /// The first row and the rows on screen at the last draw.
+    pub fn shown(&self) -> std::ops::Range<usize> {
+        self.top..self.top + self.page
+    }
+
+    /// Moves the cursor to the cell under a click. False when the click is
+    /// outside the rows.
+    pub fn click(&mut self, x: u16, y: u16, rows: usize) -> bool {
+        if !self.body.contains(Position::new(x, y)) {
+            return false;
+        }
+        let row = self.top + (y - self.body.y) as usize;
+        if row < rows {
+            self.row = row;
+        }
+        if let Some(&(_, _, c)) = self
+            .spans
+            .iter()
+            .find(|(sx, w, _)| (*sx..sx + w).contains(&x))
+        {
+            self.col = c;
+        }
+        true
+    }
 
     /// Row numbers, then the table in a frame: the header, a rule, the rows,
     /// and the bottom edge once the last row is on screen. The frame stays
     /// open on the right while columns go on past the window.
-    fn draw_grid(&mut self, buf: &mut Buffer, area: Rect, th: &Theme) {
+    pub fn draw(
+        &mut self,
+        buf: &mut Buffer,
+        area: Rect,
+        th: &Theme,
+        cells: &dyn Cells,
+        sort: Option<(usize, bool)>,
+    ) {
+        let (rows, cols) = (cells.rows(), cells.cols());
         // The frame's top, header, rule and bottom.
         self.page = area.height.saturating_sub(4).max(1) as usize;
-        self.row = self.row.min(self.order.len().saturating_sub(1));
-        self.col = self.col.min(self.cols.saturating_sub(1));
+        self.row = self.row.min(rows.saturating_sub(1));
+        self.col = self.col.min(cols.saturating_sub(1));
         self.top = if self.follow {
-            app::follow(self.top, self.row, self.page, self.order.len())
+            app::follow(self.top, self.row, self.page, rows)
         } else {
             self.top
                 .min(self.row)
                 .max((self.row + 1).saturating_sub(self.page))
         };
 
-        let gutter = (self.rows.len().max(2) - 1).to_string().len() as u16;
+        let gutter = cells.gutter() as u16;
         let left = area.x + gutter + 2;
         let x0 = left + 2;
         let room = area.right().saturating_sub(x0 + 1) as usize;
+        // Width of columns `from..=to` drawn side by side.
+        let span =
+            |from: usize, to: usize| (from..=to).map(|c| cells.width(c) + 3).sum::<usize>() - 3;
         // Scroll sideways until the cursor's column fits, whole if it can.
         if self.col < self.left {
             self.left = self.col;
         }
-        while self.left < self.col && self.span(self.left, self.col) > room {
+        while self.left < self.col && span(self.left, self.col) > room {
             self.left += 1;
         }
 
         self.spans.clear();
         let mut x = x0;
-        for c in self.left..self.cols {
+        for c in self.left..cols {
             if x + 1 >= area.right() {
                 break;
             }
-            let w = (self.widths[c] as u16).min(area.right() - 1 - x);
+            let w = (cells.width(c) as u16).min(area.right() - 1 - x);
             self.spans.push((x, w, c));
             x += w + 3;
         }
         let last = self.spans.last().copied();
         let closed = last.is_some_and(|(x, w, c)| {
-            c + 1 == self.cols && w == self.widths[c] as u16 && x + w + 1 < area.right()
+            c + 1 == cols && w == cells.width(c) as u16 && x + w + 1 < area.right()
         });
         let right = match last {
             Some((x, w, _)) if closed => x + w + 1,
             _ => area.right(),
         };
 
-        let end = (self.top + self.page).min(self.order.len());
+        let end = (self.top + self.page).min(rows);
         let shown_rows = (end - self.top) as u16;
         let (top_y, head_y, rule_y) = (area.y, area.y + 1, area.y + 2);
         self.body = Rect {
@@ -924,7 +1029,7 @@ impl Table {
             width: area.width,
             height: self.page as u16,
         };
-        let bottom_y = (end == self.order.len()).then_some(self.body.y + shown_rows);
+        let bottom_y = (end == rows).then_some(self.body.y + shown_rows);
 
         // The frame's lines.
         let line = |buf: &mut Buffer, y: u16, (l, mid, r): (&str, &str, &str)| {
@@ -962,34 +1067,41 @@ impl Table {
             text(buf, area.right() - 1, head_y, "›", 1, th.dim);
         }
         for &(x, w, c) in &self.spans {
-            let arrow = match self.sort {
+            let arrow = match sort {
                 Some((s, false)) if s == c => " ▲",
                 Some((s, true)) if s == c => " ▼",
                 _ => "",
             };
             let lw = (w as usize).saturating_sub(fmt::width(arrow));
-            let label = format!(
-                "{}{arrow}",
-                fmt::ellipsize_end(&shown(self.rows[0].cell(c)), lw)
-            );
+            let title = fmt::ellipsize_end(&cells.title(c), lw);
+            // The type only when it fits whole after the title.
+            let kind = cells.kind(c);
+            let kind = if !kind.is_empty() && fmt::width(&title) + 1 + fmt::width(kind) <= lw {
+                format!(" {kind}")
+            } else {
+                String::new()
+            };
             let style = if c == self.col {
                 th.accent
             } else {
                 Style::new()
             };
-            cell(
-                buf,
-                Rect::new(x, head_y, w, 1),
-                &label,
-                self.numeric[c],
-                style.add_modifier(Modifier::BOLD),
-            );
+            let style = style.add_modifier(Modifier::BOLD);
+            let total = (fmt::width(&title) + fmt::width(&kind) + fmt::width(arrow)) as u16;
+            let mut hx = if cells.numeric(c) {
+                x + w.saturating_sub(total)
+            } else {
+                x
+            };
+            let end = x + w;
+            hx = text(buf, hx, head_y, &title, end.saturating_sub(hx), style);
+            hx = text(buf, hx, head_y, &kind, end.saturating_sub(hx), th.dim);
+            text(buf, hx, head_y, arrow, end.saturating_sub(hx), style);
         }
 
         // The rows.
         for (i, pos) in (self.top..end).enumerate() {
             let y = self.body.y + i as u16;
-            let r = self.order[pos];
             let here = pos == self.row;
             if here {
                 fill(
@@ -999,32 +1111,28 @@ impl Table {
                 );
             }
             walls(buf, y);
-            let num = r.to_string();
             let style = if here {
                 th.accent.add_modifier(Modifier::BOLD)
             } else {
                 th.faint
             };
-            text_right(buf, left - 1, y, &num, style);
+            text_right(buf, left - 1, y, &cells.label(pos), style);
             for &(x, w, c) in &self.spans {
-                let value = shown(self.rows[r].cell(c));
+                let (value, base) = cells.value(pos, c, th);
                 let style = if here && c == self.col {
                     fill(buf, Rect::new(x - 1, y, w + 2, 1), th.sel);
-                    th.sel.add_modifier(Modifier::BOLD)
-                } else if self.matches(self.rows[r].cell(c)) {
+                    th.sel
+                        .add_modifier(Modifier::BOLD)
+                        .add_modifier(base.add_modifier)
+                } else if cells.found(pos, c) {
                     th.accent.add_modifier(Modifier::BOLD)
                 } else {
-                    Style::new()
+                    base
                 };
                 let value = fmt::ellipsize_end(&value, w as usize);
-                cell(buf, Rect::new(x, y, w, 1), &value, self.numeric[c], style);
+                cell(buf, Rect::new(x, y, w, 1), &value, cells.numeric(c), style);
             }
         }
-    }
-
-    /// Width of columns `from..=to` drawn side by side.
-    fn span(&self, from: usize, to: usize) -> usize {
-        (from..=to).map(|c| self.widths[c] + 3).sum::<usize>() - 3
     }
 }
 
@@ -1205,14 +1313,14 @@ mod tests {
         let mut t = table("a,b\nfoo,Bar\nbaz,bar\n");
         t.query = "bar".into();
         t.search(false, false);
-        assert_eq!((t.row, t.col), (0, 1));
+        assert_eq!((t.grid.row, t.grid.col), (0, 1));
         t.search(false, true);
-        assert_eq!((t.row, t.col), (1, 1));
+        assert_eq!((t.grid.row, t.grid.col), (1, 1));
         t.search(false, true);
-        assert_eq!((t.row, t.col), (0, 1));
+        assert_eq!((t.grid.row, t.grid.col), (0, 1));
         t.query = "Bar".into();
         t.search(true, true);
-        assert_eq!((t.row, t.col), (0, 1));
+        assert_eq!((t.grid.row, t.grid.col), (0, 1));
     }
 
     #[test]

@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
+use super::db;
 use super::extract::{self, Archives};
 use super::git::Git;
 use super::input::Pending;
@@ -79,6 +80,8 @@ pub enum Mode {
     },
     /// A CSV or TSV file, full screen.
     Table(Box<Table>),
+    /// A SQLite database, full screen.
+    Db(Box<db::Explorer>),
     /// The right-click menu.
     Menu(Menu),
     /// Where to extract an archive (`X`), or whether to stop.
@@ -922,6 +925,10 @@ impl App {
             }
             return;
         }
+        if db::maybe(e) && db::is_sqlite(&path) {
+            self.mode = Mode::Db(Box::new(db::Explorer::open(path, self.tx.clone())));
+            return;
+        }
         if leaf::reads(e)
             && let Some(leaf) = leaf::command()
         {
@@ -935,6 +942,23 @@ impl App {
             return;
         }
         self.open_default();
+    }
+
+    /// A reply from a database explorer's worker. Returns whether to draw.
+    pub fn on_db(&mut self, id: u64, reply: db::Reply) -> bool {
+        let Mode::Db(x) = &mut self.mode else {
+            return false;
+        };
+        if x.id != id {
+            return false;
+        }
+        if let table::Outcome::Leave { saved } = x.reply(reply) {
+            self.mode = Mode::Normal;
+            if saved {
+                self.load(self.cwd.clone());
+            }
+        }
+        true
     }
 
     /// Opens with the default app, even a folder or a document (`gx`).

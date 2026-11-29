@@ -405,6 +405,11 @@ fn visual_key(app: &mut App, key: Key) {
             app.ask_trash(paths);
         }
         (None, Char('o' | 'O'), false) => app.swap_visual(),
+        (None, Char('R'), false) => {
+            let paths = app.targets();
+            app.end_visual(false);
+            app.start_bulk_rename(paths);
+        }
         (None, Char('v' | 'V') | Esc, _) => app.end_visual(true),
         _ => {}
     }
@@ -492,6 +497,15 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (Some('c'), Char('w'), _) => app.start_rename(RenameAt::NewStem),
         (Some('c'), Char('c'), _) | (None, Char('C'), false) => app.start_rename(RenameAt::NewName),
         (None, Char('a'), false) => app.new_folder(),
+        (None, Char('R'), false) => {
+            // With nothing marked, every item shown.
+            let paths = if app.marks.is_empty() {
+                app.span(0, usize::MAX)
+            } else {
+                app.targets()
+            };
+            app.start_bulk_rename(paths);
+        }
         (None, Char('m'), false) => {
             for _ in 0..times {
                 app.toggle_mark();
@@ -1178,6 +1192,7 @@ mod tests {
         mouse_on(&mut app, right, NONE, Some(Hit::Item(1)));
         assert_eq!(app.sel, 1);
         assert_eq!(entries(&app)[0], Action::Open);
+        assert!(entries(&app).contains(&Action::RenameMany));
         assert!(!entries(&app).contains(&Action::Paste), "nothing to paste");
         press(&mut app, "jjjjj<CR>");
         assert_eq!(clip(&app), (vec!["a", "b"], true), "the fifth entry is Cut");
@@ -1186,6 +1201,7 @@ mod tests {
         mouse_on(&mut app, right, NONE, Some(Hit::Item(5)));
         assert!(app.marks.is_empty());
         assert!(entries(&app).contains(&Action::Paste));
+        assert!(!entries(&app).contains(&Action::RenameMany));
         // A left click outside closes it without doing anything.
         mouse_on(&mut app, LEFT, NONE, Some(Hit::Item(0)));
         assert!(matches!(app.mode, Mode::Normal));

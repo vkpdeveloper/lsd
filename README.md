@@ -134,6 +134,7 @@ list inside lsd.
 | `yp` `yn` | Copy paths, names to the clipboard |
 | `r` `I` `A` | Rename, with the cursor at the extension, the start, the end |
 | `cw` `cc` | Replace the name and keep the extension, replace all of it |
+| `R` | Rename many in your editor. See [Rename many](#rename-many) |
 | `a` | New folder |
 | `D` `Delete` | Move to the Trash |
 | `Space` | Quick Look |
@@ -154,6 +155,17 @@ The mouse works too. Click to select, double click to open, and click the
 toolbar, sidebar, path and prompts. Shift-click or Ctrl-click marks. Right
 click opens a menu for the item, or for the folder on empty space. The wheel
 scrolls whatever is under it, the files or the preview.
+
+## Rename many
+
+`R` opens the names of the marked items in your [editor](#editor), one per
+line. With nothing marked, it opens every item in the folder (or every match
+of the filter). Change the names, save and quit, and lsd renames them.
+
+lsd checks the whole list first and renames nothing if something is off: a
+line added or removed, an empty line, a name with `/`, two items with the same
+name, or a name another item in the folder already has. Swapping names works.
+Lines you leave alone stay as they are.
 
 ## Git
 

@@ -551,6 +551,7 @@ const HELP: &[(&str, &str)] = &[
     ("yp  yn", "Copy path, name"),
     ("r  I  A", "Rename"),
     ("cw  cc", "Replace name, all"),
+    ("R", "Rename many in your editor"),
     ("a", "New folder"),
     ("D  Delete", "Move to Trash"),
     ("Space", "Quick Look"),

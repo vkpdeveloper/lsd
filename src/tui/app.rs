@@ -19,7 +19,7 @@ use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::places::{self, Place};
-use crate::{doc, editor, fsops, leaf};
+use crate::{doc, editor, fsops, leaf, rename};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -48,6 +48,12 @@ pub enum Handoff {
     Leaf { leaf: PathBuf, path: PathBuf },
     /// The editor, on a text file.
     Edit { editor: String, path: PathBuf },
+    /// The editor, on the names of `items` (`R`).
+    Rename {
+        editor: String,
+        list: PathBuf,
+        items: Vec<PathBuf>,
+    },
 }
 
 pub enum Mode {
@@ -1043,6 +1049,71 @@ impl App {
         self.load(self.cwd.clone());
     }
 
+    /// `R`: the names of `items` in the editor. Saving the list renames them.
+    pub fn start_bulk_rename(&mut self, items: Vec<PathBuf>) {
+        if items.is_empty() {
+            return;
+        }
+        let Some(editor) = editor::command() else {
+            self.fail("No editor found. Set LSD_EDITOR or EDITOR");
+            return;
+        };
+        match rename::write_list(&items) {
+            Ok(list) => {
+                self.handoff = Some(Handoff::Rename {
+                    editor,
+                    list,
+                    items,
+                })
+            }
+            Err(why) => self.fail(format!("Can't rename these: {why}")),
+        }
+    }
+
+    /// Back from the editor: checks the list and renames, or says why not.
+    pub fn finish_bulk_rename(
+        &mut self,
+        list: &Path,
+        items: Vec<PathBuf>,
+        edited: Result<(), String>,
+    ) {
+        let text = edited.and_then(|()| std::fs::read(list).map_err(|e| fsops::describe(&e)));
+        let _ = std::fs::remove_file(list);
+        let pairs = match text.and_then(|text| rename::plan(&items, &text)) {
+            Ok(pairs) => pairs,
+            Err(why) => return self.fail(format!("Did not rename: {why}")),
+        };
+        if pairs.is_empty() {
+            return self.say("No names changed");
+        }
+        self.marks.clear();
+        // The selection follows its item to the new name.
+        let select = self
+            .current()
+            .and_then(|e| pairs.iter().find(|(old, _)| *old == e.path))
+            .map(|(_, new)| rename::name(new));
+        work::run_op(&self.tx, move || {
+            if let Err(err) = rename::apply(&pairs) {
+                return Done {
+                    text: format!("Did not rename: {}", fsops::describe(&err)),
+                    error: true,
+                    select: None,
+                };
+            }
+            let text = match pairs.as_slice() {
+                [(old, new)] => {
+                    format!("Renamed “{}” to “{}”", rename::name(old), rename::name(new))
+                }
+                many => format!("Renamed {} items", many.len()),
+            };
+            Done {
+                text,
+                error: false,
+                select,
+            }
+        });
+    }
+
     pub fn start_rename(&mut self, at: RenameAt) {
         let Some(e) = self.current() else { return };
         let mut text: Vec<char> = e.name.chars().collect();
@@ -1291,6 +1362,50 @@ mod tests {
         assert_eq!(follow(0, 15, 18, 40), 1);
         assert_eq!(follow(10, 12, 18, 40), 9);
         assert_eq!(follow(22, 39, 18, 40), 22);
+    }
+
+    /// Waits for the result of a file operation.
+    fn next_done(rx: &std::sync::mpsc::Receiver<Msg>) -> Done {
+        loop {
+            if let Msg::Done(done) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                return done;
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_rename_applies_or_refuses() {
+        let tmp = crate::fsops::tests::TempDir::new();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(dir.clone(), None, Sort::default(), false, tx);
+        let items: Vec<_> = ["a", "b", "c"].map(|n| dir.join(n)).into();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+        // The editor swapped a and b, and left c alone.
+        let list = rename::write_list(&items).unwrap();
+        std::fs::write(&list, "b\na\nc\n").unwrap();
+        app.finish_bulk_rename(&list, items.clone(), Ok(()));
+        assert!(!list.exists(), "the list is removed");
+        let done = next_done(&rx);
+        assert_eq!(done.text, "Renamed 2 items");
+        app.on_done(done);
+        assert_eq!(
+            (read("a"), read("b"), read("c")),
+            ("b".into(), "a".into(), "c".into())
+        );
+
+        // A list that doesn't fit renames nothing.
+        let list = rename::write_list(&items).unwrap();
+        std::fs::write(&list, "x\nx\nc\n").unwrap();
+        app.finish_bulk_rename(&list, items, Ok(()));
+        let status = app.status.as_ref().unwrap();
+        assert!(status.error);
+        assert_eq!(status.text, "Did not rename: two lines say “x”");
+        assert_eq!((read("a"), read("b")), ("b".into(), "a".into()));
     }
 
     #[test]

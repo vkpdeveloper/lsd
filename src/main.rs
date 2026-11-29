@@ -13,6 +13,7 @@ mod kitty;
 mod leaf;
 mod meta;
 mod places;
+mod rename;
 mod setup;
 mod shell;
 mod term;

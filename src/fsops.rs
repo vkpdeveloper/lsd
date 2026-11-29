@@ -68,6 +68,22 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
+/// Moves `src` to exactly `dest`, which must not exist yet, across volumes too.
+pub fn move_to(src: &Path, dest: &Path) -> io::Result<()> {
+    match rename_noreplace(src, dest) {
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+            let meta = fs::symlink_metadata(src)?;
+            copy_item(src, dest, &meta)?;
+            if meta.is_dir() {
+                fs::remove_dir_all(src)
+            } else {
+                fs::remove_file(src)
+            }
+        }
+        result => result,
+    }
+}
+
 /// Creates "untitled folder" (or "untitled folder 2", ...) in `dir`.
 pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
     first_free(
@@ -163,17 +179,7 @@ fn move_one(src: &Path, dest_dir: &Path, dest_real: &Path) -> io::Result<PathBuf
     first_free(
         dest_dir,
         |n| numbered(stem, ext, n),
-        |dest| match rename_noreplace(src, dest) {
-            Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-                copy_item(src, dest, &meta)?;
-                if meta.is_dir() {
-                    fs::remove_dir_all(src)
-                } else {
-                    fs::remove_file(src)
-                }
-            }
-            result => result,
-        },
+        |dest| move_to(src, dest),
     )
 }
 
@@ -347,7 +353,7 @@ fn times(meta: &Metadata) -> io::Result<FileTimes> {
 
 /// Renames without ever replacing `to`; fails with `AlreadyExists` if it exists.
 #[cfg(target_os = "macos")]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (from_c, to_c) = (c_path(from)?, c_path(to)?);
     // SAFETY: both are valid NUL-terminated paths.
     if unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) } == 0 {
@@ -363,7 +369,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Renames without ever replacing `to`; fails with `AlreadyExists` if it exists.
 #[cfg(not(target_os = "macos"))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (from_c, to_c) = (c_path(from)?, c_path(to)?);
     // The raw syscall, since musl (which the release builds link) has no
     // renameat2 wrapper, and neither does glibc before 2.28.

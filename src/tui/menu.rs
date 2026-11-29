@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, RenameAt};
+use super::tabs;
 use super::theme::Theme;
 use super::ui::{self, fill, text};
 use crate::entry::SortKey;
@@ -24,6 +25,7 @@ pub struct Menu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Open,
+    OpenInNewTab,
     OpenDefault,
     QuickLook,
     Copy,
@@ -53,7 +55,14 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
             if !marked {
                 app.marks.clear();
             }
-            let mut v = vec![Open, OpenDefault, QuickLook, Copy, Cut];
+            let mut v = vec![Open];
+            if app
+                .current()
+                .is_some_and(|e| e.is_dir && !e.name.ends_with(".app"))
+            {
+                v.push(OpenInNewTab);
+            }
+            v.extend([OpenDefault, QuickLook, Copy, Cut]);
             if paste {
                 v.push(Paste);
             }
@@ -80,6 +89,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
 fn label(app: &App, action: Action) -> String {
     let s = match action {
         Action::Open => "Open",
+        Action::OpenInNewTab => "Open in New Tab",
         Action::OpenDefault => "Open in default app",
         Action::QuickLook => "Quick Look",
         Action::Copy => "Copy",
@@ -123,6 +133,11 @@ pub fn run(app: &mut App, i: usize) {
     app.mode = Mode::Normal;
     match action {
         Action::Open => app.open(),
+        Action::OpenInNewTab => {
+            if let Some(path) = app.current().map(|e| e.path.clone()) {
+                tabs::open(app, path);
+            }
+        }
         Action::OpenDefault => app.open_default(),
         Action::QuickLook => {
             if app.current().is_some() {

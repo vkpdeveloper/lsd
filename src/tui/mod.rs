@@ -10,6 +10,7 @@ mod input;
 mod menu;
 mod pics;
 mod table;
+mod tabs;
 mod theme;
 mod ui;
 mod views;

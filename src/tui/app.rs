@@ -15,6 +15,7 @@ use super::git::Git;
 use super::input::Pending;
 use super::menu::Menu;
 use super::table::{self, Table};
+use super::tabs::Tabs;
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 use crate::git::Stamp;
@@ -141,6 +142,9 @@ pub enum Hit {
     Menu(usize),
     /// Empty space in the files: a right click opens the folder's menu.
     Background,
+    /// A tab in the tab bar, and its close mark.
+    Tab(usize),
+    CloseTab(usize),
 }
 
 /// What the background check in `App::tick` found.
@@ -195,7 +199,7 @@ pub struct App {
     pub back: Vec<PathBuf>,
     pub fwd: Vec<PathBuf>,
     /// Last selected name per folder, restored on return.
-    memory: HashMap<PathBuf, String>,
+    pub(super) memory: HashMap<PathBuf, String>,
     /// Name to select once the current folder (re)loads.
     pending: Option<String>,
     pub dirs: HashMap<PathBuf, Rc<Listing>>,
@@ -231,6 +235,7 @@ pub struct App {
     checking: bool,
     pub git: Git,
     pub quit: bool,
+    pub tabs: Tabs,
     tx: Sender<Msg>,
 }
 
@@ -291,6 +296,7 @@ impl App {
             checking: false,
             git: Git::new(tx.clone()),
             quit: false,
+            tabs: Tabs::default(),
             tx,
         };
         if let Some(name) = select {
@@ -560,7 +566,7 @@ impl App {
         }
     }
 
-    fn enter(&mut self, path: PathBuf) {
+    pub(super) fn enter(&mut self, path: PathBuf) {
         if let Some(name) = self.current().map(|e| e.name.clone()) {
             self.memory.insert(self.cwd.clone(), name);
         }
@@ -1190,7 +1196,7 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn same_sort(a: Sort, b: Sort) -> bool {
+pub(super) fn same_sort(a: Sort, b: Sort) -> bool {
     a.key == b.key && a.reverse == b.reverse && a.dirs_first == b.dirs_first
 }
 

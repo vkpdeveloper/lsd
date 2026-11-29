@@ -14,6 +14,7 @@ use super::app::{App, Hit, Mode, Rename, View};
 use super::git;
 use super::menu;
 use super::pics::Pics;
+use super::tabs;
 use super::theme::Theme;
 use super::views;
 use super::work::Loader;
@@ -83,6 +84,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         ..area
     };
     toolbar(buf, top, app, cx);
+    if app.tabs.len() > 1 {
+        tabs::draw(buf, Rect { height: 1, ..body }, app, cx.th);
+        body.y += 1;
+        body.height -= 1;
+    }
 
     if app.sidebar && body.width >= 72 {
         sidebar(
@@ -567,7 +573,10 @@ const HELP: &[(&str, &str)] = &[
     ("O", REVEAL),
     (":cd", "Go to a folder"),
     ("Esc", "Clear filter, marks"),
-    ("q  ZZ  :q", "Quit"),
+    ("t", "New tab"),
+    ("gt  gT  3gt", "Next, previous, third tab"),
+    ("q  :q", "Close tab, quit on the last"),
+    ("ZZ  :qa", "Quit"),
 ];
 
 pub const REVEAL: &str = if cfg!(target_os = "macos") {

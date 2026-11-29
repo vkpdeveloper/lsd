@@ -14,6 +14,7 @@ use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::git;
 use super::menu;
 use super::table::Outcome;
+use super::tabs;
 
 /// Last left click, for double clicks.
 #[derive(Default)]
@@ -500,7 +501,11 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (None, Char('v' | 'V'), false) => app.start_visual(),
         (None, Char(' '), false) if app.current().is_some() => app.mode = Mode::QuickLook,
         (None, Char('?'), false) => app.mode = Mode::Help,
-        (None, Char('q'), false) | (Some('Z'), Char('Z' | 'Q'), _) => app.quit = true,
+        (None, Char('t'), false) => tabs::open(app, app.cwd.clone()),
+        (Some('g'), Char('t'), _) => tabs::next(app, count),
+        (Some('g'), Char('T'), _) => tabs::prev(app, count),
+        (None, Char('q'), false) => tabs::close_current(app),
+        (Some('Z'), Char('Z' | 'Q'), _) => app.quit = true,
         _ => {}
     }
 }
@@ -516,7 +521,8 @@ fn ex(app: &mut App, line: &str) {
     }
     match cmd {
         "" => {}
-        "q" | "q!" | "qa" | "qa!" | "quit" | "wq" | "wqa" | "x" | "xa" => app.quit = true,
+        "q" | "q!" | "quit" | "wq" | "x" => tabs::close_current(app),
+        "qa" | "qa!" | "qall" | "wqa" | "xa" => app.quit = true,
         "cd" => app.cd(arg),
         "h" | "help" => app.mode = Mode::Help,
         _ => app.fail(format!("Unknown command: {line}")),
@@ -688,6 +694,25 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         .find(|(rect, _)| rect.contains(pos))
         .map(|(_, hit)| hit.clone());
     match m.kind {
+        // A folder in a new tab, like a link in a browser.
+        MouseEventKind::Down(MouseButton::Middle) if matches!(app.mode, Mode::Normal) => {
+            let dir = match hit {
+                Some(Hit::Item(i)) => app
+                    .entry(i)
+                    .filter(|e| e.is_dir && !e.name.ends_with(".app"))
+                    .map(|e| e.path.clone()),
+                Some(Hit::Go(path)) => Some(path),
+                Some(Hit::Reveal(path)) if path.is_dir() => Some(path),
+                _ => None,
+            };
+            match dir {
+                Some(dir) => {
+                    tabs::open(app, dir);
+                    true
+                }
+                None => false,
+            }
+        }
         MouseEventKind::Down(button @ (MouseButton::Left | MouseButton::Right)) => {
             app.status = None;
             app.keys = Pending::default();
@@ -831,6 +856,8 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         Hit::Sort(key) => app.sort_by(key),
         // A click puts the keys in the diff; a double click goes full screen.
         Hit::Diff => git::focus(app, double),
+        Hit::Tab(i) => tabs::switch(app, i),
+        Hit::CloseTab(i) => tabs::close(app, i),
         Hit::Text | Hit::Key(_) | Hit::Menu(_) | Hit::Background => {}
     }
 }

@@ -231,6 +231,9 @@ pub struct App {
     checking: bool,
     pub git: Git,
     pub quit: bool,
+    /// Quit with `Q`: the folder is not written for `--cwd-file`, so the
+    /// shell stays where it was.
+    pub stay_put: bool,
     tx: Sender<Msg>,
 }
 
@@ -291,6 +294,7 @@ impl App {
             checking: false,
             git: Git::new(tx.clone()),
             quit: false,
+            stay_put: false,
             tx,
         };
         if let Some(name) = select {

@@ -430,6 +430,21 @@ check_path() { # bin dir
   fi
 }
 
+# The one line that makes the shell land where lsd quit. Printed, never
+# written: the shell config is the user's.
+shell_setup() {
+  case "${SHELL##*/}" in
+    zsh) line='eval "$(lsd --init zsh)"' rc="~/.zshrc" ;;
+    bash) line='eval "$(lsd --init bash)"' rc="~/.bashrc" ;;
+    fish) line='lsd --init fish | source' rc="~/.config/fish/config.fish" ;;
+    *) return ;;
+  esac
+  say ""
+  say "  To land in the folder you browsed to when you quit, add this to $rc:"
+  say ""
+  say "    ${BOLD}$line${RESET}"
+}
+
 cleanup() {
   stop_spinner
   rm -rf "$TMP"
@@ -459,6 +474,7 @@ main() {
   check_path "$bin_dir"
   say ""
   say "  Done. Run ${BOLD}lsd${RESET} to browse a folder, or ${BOLD}lsd -p${RESET} to print it."
+  shell_setup
 }
 
 main "$@"

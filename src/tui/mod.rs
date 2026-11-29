@@ -92,7 +92,10 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         tui.report_frames();
         tui.app.git.report();
     }
-    if let Some(file) = &opts.cwd_file {
+    // After `Q`, nothing is written, so the shell stays where it was.
+    if let Some(file) = &opts.cwd_file
+        && !tui.app.stay_put
+    {
         std::fs::write(file, tui.app.cwd.as_os_str().as_encoded_bytes())
             .with_context(|| format!("{}", file.display()))?;
     }

@@ -501,6 +501,10 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (None, Char(' '), false) if app.current().is_some() => app.mode = Mode::QuickLook,
         (None, Char('?'), false) => app.mode = Mode::Help,
         (None, Char('q'), false) | (Some('Z'), Char('Z' | 'Q'), _) => app.quit = true,
+        (None, Char('Q'), false) => {
+            app.stay_put = true;
+            app.quit = true;
+        }
         _ => {}
     }
 }
@@ -1060,6 +1064,16 @@ mod tests {
         assert!(!app.quit);
         press(&mut app, ":q<CR>");
         assert!(app.quit);
+    }
+
+    #[test]
+    fn q_and_shift_q_quit() {
+        let mut quit = app(ABC);
+        press(&mut quit, "q");
+        assert!(quit.quit && !quit.stay_put);
+        let mut stay = app(ABC);
+        press(&mut stay, "Q");
+        assert!(stay.quit && stay.stay_put, "the shell stays where it was");
     }
 
     #[test]

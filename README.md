@@ -93,15 +93,20 @@ Sort with `-t` (date), `-S` (size), `-X` (kind), `-r` to reverse, and
 `--dirs-first`. `-a` shows hidden files, and `-s small|medium|large|huge` sets
 the icon size. See `lsd --help` for the rest.
 
-To end up in the folder you browsed to, add this to your shell config:
+## Shell setup
 
-```sh
-lsdcd() {
-  local file; file=$(mktemp)
-  lsd --cwd-file "$file" "$@" && cd "$(cat "$file")"
-  rm -f "$file"
-}
-```
+To end up in the folder you browsed to when you quit, add one line to your
+shell config:
+
+| Shell | Line | File |
+| --- | --- | --- |
+| zsh | `eval "$(lsd --init zsh)"` | `~/.zshrc` |
+| bash | `eval "$(lsd --init bash)"` | `~/.bashrc` |
+| fish | `lsd --init fish \| source` | `~/.config/fish/config.fish` |
+
+It makes `lsd` a shell function that runs lsd and then moves your shell to
+the folder you quit in with `q`. Quit with `Q` to stay where you were.
+Printing (`lsd -l`, `lsd data.json`, `lsd | head`) works as before.
 
 ## Browser keys
 
@@ -143,6 +148,7 @@ list inside lsd.
 | `O` | Show in Finder |
 | `:cd path`, `:12` | Go to a folder, to item 12 |
 | `q` `ZZ` `:q` | Quit |
+| `Q` | Quit, and leave your shell where it was. See [Shell setup](#shell-setup) |
 
 The mouse works too. Click to select, double click to open, and click the
 toolbar, sidebar, path and prompts. Shift-click or Ctrl-click marks. Right

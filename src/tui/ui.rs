@@ -568,6 +568,7 @@ const HELP: &[(&str, &str)] = &[
     (":cd", "Go to a folder"),
     ("Esc", "Clear filter, marks"),
     ("q  ZZ  :q", "Quit"),
+    ("Q", "Quit, shell stays put"),
 ];
 
 pub const REVEAL: &str = if cfg!(target_os = "macos") {

@@ -11,9 +11,11 @@ use ratatui::crossterm::event::{
 use ratatui::layout::Position;
 
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
+use super::extract;
 use super::git;
 use super::menu;
 use super::table::Outcome;
+use crate::archive;
 
 /// Last left click, for double clicks.
 #[derive(Default)]
@@ -148,6 +150,7 @@ fn key(app: &mut App, k: KeyEvent) {
             }
         }
         Mode::Menu(_) => menu::key(app, k),
+        Mode::Extract(_) => extract::key(app, k),
     }
 }
 
@@ -431,7 +434,10 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
             }
         }
         (None, Right, _) | (None, Char('l'), false) if lists => {
-            if app.current().is_some_and(|e| e.is_dir) {
+            if app
+                .current()
+                .is_some_and(|e| e.is_dir || archive::kind(&e.name).is_some())
+            {
                 app.open();
             }
         }
@@ -492,6 +498,7 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (Some('c'), Char('w'), _) => app.start_rename(RenameAt::NewStem),
         (Some('c'), Char('c'), _) | (None, Char('C'), false) => app.start_rename(RenameAt::NewName),
         (None, Char('a'), false) => app.new_folder(),
+        (None, Char('X'), false) => app.extract_prompt(),
         (None, Char('m'), false) => {
             for _ in 0..times {
                 app.toggle_mark();
@@ -704,7 +711,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 _ => {}
             }
             match app.mode {
-                Mode::Help | Mode::Confirm(_) => {
+                Mode::Help | Mode::Confirm(_) | Mode::Extract(_) => {
                     app.mode = Mode::Normal;
                     return true;
                 }
@@ -756,7 +763,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
             // Nothing behind a prompt, a menu or the help moves.
             if matches!(
                 app.mode,
-                Mode::Help | Mode::Confirm(_) | Mode::Rename(_) | Mode::Menu(_)
+                Mode::Help | Mode::Confirm(_) | Mode::Rename(_) | Mode::Menu(_) | Mode::Extract(_)
             ) {
                 return false;
             }

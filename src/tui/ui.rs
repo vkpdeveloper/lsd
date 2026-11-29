@@ -11,6 +11,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, Rename, View};
+use super::extract;
 use super::git;
 use super::menu;
 use super::pics::Pics;
@@ -144,6 +145,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         help(buf, area, HELP, cx.th);
     }
     menu::draw(buf, area, app, cx.th);
+    extract::draw(buf, area, app, cx.th);
 }
 
 fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
@@ -296,6 +298,14 @@ fn place<'a>(app: &'a App, path: &Path) -> Option<&'a Place> {
 
 /// What Finder calls a folder: its place name ("Macintosh HD"), else its own name.
 pub fn display_name(app: &App, path: &Path) -> String {
+    // An archive's top level goes by the archive's name.
+    if let Some(archive) = app.arc.archive_at(path) {
+        return archive
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+    }
     if let Some(p) = place(app, path)
         && p.kind != PlaceKind::Home
     {
@@ -340,10 +350,10 @@ fn path_bar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
 
     let mut crumbs = Vec::new();
-    let mut p = Some(app.cwd.as_path());
+    let mut p = Some(app.cwd.clone());
     while let Some(dir) = p {
-        crumbs.push((display_name(app, dir), dir.to_path_buf()));
-        p = dir.parent();
+        p = app.arc.up(&dir).map(|(up, _)| up);
+        crumbs.push((display_name(app, &dir), dir));
     }
     crumbs.reverse();
     let sep = " › ";
@@ -435,6 +445,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             edit_line(buf, field, &chars, chars.len(), true, Style::new());
         }
         Mode::Rename(_) => keys(buf, x, y, w, &[("Enter", "Rename"), ("Esc", "Cancel")], th),
+        Mode::Extract(_) => extract::hints(buf, x, y, w, app, th),
         Mode::Filter => keys(buf, x, y, w, &[("Enter", "Done"), ("Esc", "Clear")], th),
         Mode::Diff { .. } => keys(
             buf,
@@ -450,6 +461,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             ],
             th,
         ),
+        _ if app.status.is_none() && app.arc.busy() => extract::progress(buf, x, y, w, app, th),
         _ => match &app.status {
             Some(s) => {
                 let style = if s.error { th.error } else { Style::new() };
@@ -552,6 +564,7 @@ const HELP: &[(&str, &str)] = &[
     ("r  I  A", "Rename"),
     ("cw  cc", "Replace name, all"),
     ("a", "New folder"),
+    ("X", "Extract an archive"),
     ("D  Delete", "Move to Trash"),
     ("Space", "Quick Look"),
     ("gd", "Focus the diff"),

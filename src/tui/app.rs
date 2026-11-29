@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
+use super::extract::{self, Archives};
 use super::git::Git;
 use super::input::Pending;
 use super::menu::Menu;
@@ -19,7 +20,7 @@ use super::work::{self, Done, Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::places::{self, Place};
-use crate::{doc, editor, fsops, leaf};
+use crate::{archive, doc, editor, fsops, leaf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -72,6 +73,8 @@ pub enum Mode {
     Table(Box<Table>),
     /// The right-click menu.
     Menu(Menu),
+    /// Where to extract an archive (`X`), or whether to stop.
+    Extract(extract::Prompt),
 }
 
 pub struct Visual {
@@ -230,6 +233,8 @@ pub struct App {
     /// A `tick` check is running.
     checking: bool,
     pub git: Git,
+    /// Archives gone inside, and the one unpacking.
+    pub arc: Archives,
     pub quit: bool,
     tx: Sender<Msg>,
 }
@@ -290,6 +295,7 @@ impl App {
             settle: None,
             checking: false,
             git: Git::new(tx.clone()),
+            arc: Archives::new(tx.clone()),
             quit: false,
             tx,
         };
@@ -513,13 +519,11 @@ impl App {
     }
 
     pub fn parent(&mut self) {
-        let Some(parent) = self.cwd.parent().map(Path::to_path_buf) else {
+        // Above an archive's top level is the folder holding it.
+        let Some((parent, name)) = self.arc.up(&self.cwd) else {
             return;
         };
-        if let Some(name) = self.cwd.file_name() {
-            self.memory
-                .insert(parent.clone(), name.to_string_lossy().into_owned());
-        }
+        self.memory.insert(parent.clone(), name);
         self.go(parent);
     }
 
@@ -721,7 +725,10 @@ impl App {
         if self.is_loading() || self.error.is_some() {
             return changed;
         }
-        if let Some(dir) = check.gone {
+        if let Some(mut dir) = check.gone {
+            if self.arc.inside(&self.cwd) {
+                dir = self.arc.outside(&self.cwd);
+            }
             self.enter(dir);
             return true;
         }
@@ -884,6 +891,10 @@ impl App {
             self.go(path);
             return;
         }
+        if !e.is_dir && archive::kind(&name).is_some() {
+            self.open_archive(path);
+            return;
+        }
         if table::is_table(&name) && !e.is_dir && e.size <= table::MAX_BYTES {
             match Table::open(&path) {
                 Ok(t) => self.mode = Mode::Table(Box::new(t)),
@@ -951,7 +962,7 @@ impl App {
 
     /// Copies or cuts items, to paste with `p`.
     pub fn set_clip(&mut self, paths: Vec<PathBuf>, cut: bool) {
-        if paths.is_empty() {
+        if paths.is_empty() || (cut && self.read_only("cut")) {
             return;
         }
         let what = describe_items(&paths);
@@ -964,6 +975,9 @@ impl App {
     }
 
     pub fn paste(&mut self) {
+        if self.clip.is_some() && self.read_only("paste") {
+            return;
+        }
         let Some(clip) = &self.clip else {
             self.say("Nothing to paste");
             return;
@@ -1003,7 +1017,7 @@ impl App {
     }
 
     pub fn ask_trash(&mut self, paths: Vec<PathBuf>) {
-        if !paths.is_empty() {
+        if !paths.is_empty() && !self.read_only("move to the Trash") {
             self.mode = Mode::Confirm(paths);
         }
     }
@@ -1040,6 +1054,9 @@ impl App {
     }
 
     pub fn start_rename(&mut self, at: RenameAt) {
+        if self.read_only("rename") {
+            return;
+        }
         let Some(e) = self.current() else { return };
         let mut text: Vec<char> = e.name.chars().collect();
         // Folders and dotfiles have no extension.
@@ -1084,6 +1101,9 @@ impl App {
     }
 
     pub fn new_folder(&mut self) {
+        if self.read_only("make folders") {
+            return;
+        }
         match fsops::new_folder(&self.cwd) {
             Ok(path) => {
                 if !self.filter.is_empty() {

@@ -12,6 +12,7 @@ mod pics;
 mod table;
 mod theme;
 mod ui;
+mod undo;
 mod views;
 mod work;
 

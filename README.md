@@ -137,6 +137,7 @@ list inside lsd.
 | `R` | Rename many in your editor. See [Rename many](#rename-many) |
 | `a` | New folder |
 | `D` `Delete` | Move to the Trash |
+| `u` `Ctrl-r` | Undo, redo. See [Undo](#undo) |
 | `Space` | Quick Look |
 | `gd` `gD` | Focus the diff in the preview pane, show it full screen. See [Git](#git) |
 | `zi` `zl` `zc` `zg` | Icons, list, columns, gallery |
@@ -165,7 +166,22 @@ of the filter). Change the names, save and quit, and lsd renames them.
 lsd checks the whole list first and renames nothing if something is off: a
 line added or removed, an empty line, a name with `/`, two items with the same
 name, or a name another item in the folder already has. Swapping names works.
-Lines you leave alone stay as they are.
+Lines you leave alone stay as they are. `u` undoes the whole rename.
+
+## Undo
+
+`u` undoes the last file operation and `Ctrl-r` redoes it: renames (all of an
+`R` at once), cut and paste, copy and paste, new folders and moving to the
+Trash.
+
+- Undoing a copy moves the copies to the Trash.
+- Undoing a new folder removes it, or moves it to the Trash if something is in
+  it now.
+- Undoing a move to the Trash puts the items back where they were.
+
+If the files changed since, for example an item was moved or its old name is
+taken, lsd says so and leaves everything as it is. lsd remembers what you did
+until you quit.
 
 ## Git
 

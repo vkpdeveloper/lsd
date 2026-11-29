@@ -12,12 +12,16 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Moves items to the Trash (macOS) or the freedesktop trash (Linux).
-pub fn trash(paths: &[PathBuf]) -> io::Result<()> {
-    for path in paths {
-        trash::trash_item(path).map_err(|err| about(path, err))?;
-    }
-    Ok(())
+/// Moves an item to the Trash (macOS) or the freedesktop trash (Linux).
+/// Returns where it went, so it can be put back.
+pub fn trash(path: &Path) -> io::Result<PathBuf> {
+    trash::trash_item(path).map_err(|err| about(path, err))
+}
+
+/// Call after moving an item back out of the Trash: on Linux this drops its
+/// .trashinfo file, so the Trash no longer lists it.
+pub fn untrashed(trashed: &Path) {
+    trash::forget(trashed);
 }
 
 /// Copies items into `dest_dir`. Copying into the item's own folder gives
@@ -792,5 +796,27 @@ pub(crate) mod tests {
         assert!(!file.exists());
         assert_eq!(in_trash.unwrap(), "throwaway");
         assert!(trashed.starts_with(std::env::var("HOME").unwrap()));
+    }
+
+    /// Trashes one throwaway file and puts it back. Ignored by default, like
+    /// the test above.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn puts_back_from_the_real_trash() {
+        let tmp = TempDir::new();
+        let file = tmp
+            .path()
+            .join(format!("lsd-put-back-test-{}.txt", std::process::id()));
+        fs::write(&file, "throwaway").unwrap();
+        let trashed = trash(&file).unwrap();
+        let moved = move_to(&trashed, &file);
+        if moved.is_err() {
+            let _ = fs::remove_file(&trashed);
+        }
+        moved.unwrap();
+        untrashed(&trashed);
+        assert!(!trashed.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "throwaway");
     }
 }

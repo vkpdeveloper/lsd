@@ -506,6 +506,8 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
             };
             app.start_bulk_rename(paths);
         }
+        (None, Char('u'), false) => app.undo(false),
+        (None, Char('r'), true) => app.undo(true),
         (None, Char('m'), false) => {
             for _ in 0..times {
                 app.toggle_mark();

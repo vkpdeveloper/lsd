@@ -554,6 +554,7 @@ const HELP: &[(&str, &str)] = &[
     ("R", "Rename many in your editor"),
     ("a", "New folder"),
     ("D  Delete", "Move to Trash"),
+    ("u  Ctrl-r", "Undo, redo"),
     ("Space", "Quick Look"),
     ("gd", "Focus the diff"),
     ("gD", "Full-screen diff"),

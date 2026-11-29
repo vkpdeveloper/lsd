@@ -118,6 +118,7 @@ list inside lsd.
 | `0` `$` | Start, end of a row of icons |
 | `f`x `F`x `;` `,` | Next, previous name starting with x |
 | `/` | Filter. `n` and `N` find the last filter again |
+| `Ctrl-p` `Ctrl-g` | Find files, search inside files, anywhere in the project. See [Find](#find) |
 | `Enter` | Open: folders in place, CSV files as a table, documents in Leaf, text and code in your editor, the rest in their app |
 | `gx` | Open in the default app |
 | `-` `Backspace` | Enclosing folder |
@@ -185,6 +186,26 @@ folder anymore, so only the folder's mark shows them.
 
 Diffs longer than 20,000 lines show their first 20,000. Plain `lsd` and
 `lsd -l` don't ask git, so they stay as fast as `ls`.
+
+## Find
+
+`Ctrl-p` finds files and folders by name anywhere in the project, and
+`Ctrl-g` finds lines inside files. The project is the git repository you are
+in, else the current folder. Names match with a few typos allowed, and files
+you open often and recently come first. Files that `.gitignore` leaves out
+are left out here too.
+
+| Keys | |
+| --- | --- |
+| `Tab` | Switch between names and contents, keeping what you typed |
+| Up Down, `Ctrl-p` `Ctrl-n` | Move |
+| `Enter` | Go to it: the folder, or the file in its folder |
+| `Ctrl-o` | Open in your editor, at the line for a content match |
+| `Esc` | Close |
+
+The first search in a big folder waits for its index, and the count shows
+how far it got. After that it stays up to date as files change. What you
+opened is remembered in lsd's cache folder, never in the project.
 
 ## Tables
 
@@ -273,6 +294,8 @@ set -g allow-passthrough on
 
 - [Leaf](https://github.com/DeepanshuMishraa/leaf) by Deepanshu Mishra (MIT)
   reads documents for lsd. See [Leaf](#leaf) for which ones.
+- Find uses [fff](https://github.com/dmtrKovalenko/fff) by Dmitriy
+  Kovalenko (MIT).
 - Code coloring uses the syntax definitions from
   [bat](https://github.com/sharkdp/bat), through
   [two-face](https://github.com/CosmicHorrorDev/two-face).

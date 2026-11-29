@@ -22,7 +22,7 @@ use super::app::{self, App, Hit, View};
 use super::theme::Theme;
 use super::ui::{self, fill, text};
 use super::work::Listing;
-use crate::entry::{self, Sort};
+use crate::entry::Sort;
 use crate::fmt;
 
 pub struct Tabs {
@@ -160,7 +160,7 @@ fn restore(app: &mut App, tab: Tab) {
         app.dirs.clear();
         if let Some(list) = keep {
             let mut entries = list.entries.clone();
-            entry::sort(&mut entries, tab.sort);
+            app.sizes.sort(&mut entries, tab.sort);
             let list = Listing {
                 entries,
                 mtime: list.mtime,

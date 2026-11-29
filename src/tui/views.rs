@@ -344,10 +344,10 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             text(buf, date_x, y, &date, cols.date, dim);
         }
         if cols.size > 0 {
-            let size = if e.is_dir {
-                "--".into()
-            } else {
-                fmt::size(e.size)
+            let size = match (e.is_dir, app.sizes.get(e)) {
+                (false, _) => fmt::size(e.size),
+                (true, Some(total)) => fmt::size(total.bytes),
+                (true, None) => "--".into(),
             };
             text_right(buf, size_x + cols.size, y, &size, dim);
         }
@@ -720,10 +720,12 @@ fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx)
         .as_ref()
         .map(|i| i.kind.clone())
         .unwrap_or_else(|| meta::kind(e));
+    let total = app.sizes.get(e);
     let sub = if e.is_dir {
-        match info.as_ref().and_then(|i| i.items) {
-            Some(n) => format!("{kind} - {}", items(n)),
-            None => kind,
+        match (total, info.as_ref().and_then(|i| i.items)) {
+            (Some(total), _) => format!("{kind} - {}", fmt::size(total.bytes)),
+            (None, Some(n)) => format!("{kind} - {}", items(n)),
+            (None, None) => kind,
         }
     } else {
         format!("{kind} - {}", fmt::size(e.size))
@@ -751,6 +753,10 @@ fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx)
     y += 1;
 
     let mut rows: Vec<(&str, String)> = Vec::new();
+    if let Some(total) = total {
+        let size = format!("{} for {}", fmt::size(total.bytes), items(total.items));
+        rows.push(("Size", size));
+    }
     if let Some(t) = e.created {
         rows.push(("Created", fmt::date(t)));
     }

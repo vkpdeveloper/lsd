@@ -25,6 +25,9 @@ files with real thumbnails, like `ls`.
   the network. Until the picture is ready, or with no browser, you see the
   source.
 - Icons, list, columns and gallery views, Finder-style dates, sizes and kinds.
+- Folder sizes, like Finder's "Calculate all sizes", in the list view and
+  the preview pane. Sorting by size uses them. See
+  [Folder sizes](#folder-sizes).
 - Mouse support: click, double click, a right-click menu, and scrolling
   the files or the preview. Press `zm` to turn it off and select text instead.
 - Git aware: changed files are marked, and the preview pane shows a changed
@@ -196,6 +199,25 @@ archive and moving to the Trash.
 If the files changed since, for example an item was moved or its old name is
 taken, lsd says so and leaves everything as it is. lsd remembers what you did
 until you quit.
+
+## Folder sizes
+
+The browser adds up what each folder holds in the background: the selected
+folder and the folders on screen first, then the rest. The list view's Size
+column, the preview pane and sorting by size use each total as it comes in,
+and the selection stays on the item you are on. The list view and a sort by
+size measure every folder; the other views measure only the selected one.
+
+A folder's size is the logical size of the files inside it, the number Finder
+shows first, not the space they take on disk. It counts hidden and git-ignored
+files, counts a file with several hard links once, doesn't follow symlinks and
+stays on the folder's own disk. Items lsd can't read are skipped. Symlinks to
+folders and disks mounted in the folder show `--`.
+
+Sizes last while lsd runs. When lsd notices a change in the folder you are
+in, it measures again the folders that changed and the folders above. Leaving
+a folder stops its measuring. `lsd -p` and `lsd -l` don't measure folders, so
+they stay as fast as `ls`.
 
 ## Git
 

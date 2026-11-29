@@ -40,6 +40,7 @@ pub enum Msg {
     /// From a database explorer's worker, by explorer id.
     Db(u64, super::db::Reply),
     DbPreview(super::db::PreviewKey, super::db::Look),
+    Size(PathBuf, super::sizes::Measured),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.

@@ -115,8 +115,10 @@ pub fn handle(app: &mut App, clicks: &mut Clicks, event: Event) -> bool {
 
 fn key(app: &mut App, k: KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    // Unsaved changes in a table are asked about first.
-    let unsaved = matches!(&app.mode, Mode::Table(t) if t.dirty());
+    // Unsaved changes in a table are asked about first. The database
+    // explorer uses Ctrl-c itself, to stop a query.
+    let unsaved =
+        matches!(&app.mode, Mode::Table(t) if t.dirty()) || matches!(app.mode, Mode::Db(_));
     if ctrl && k.code == KeyCode::Char('c') && !unsaved {
         app.quit = true;
         return;
@@ -141,6 +143,14 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Diff { .. } => git::key(app, k),
         Mode::Table(t) => {
             if let Outcome::Leave { saved } = t.key(k) {
+                app.mode = Mode::Normal;
+                if saved {
+                    app.load(app.cwd.clone());
+                }
+            }
+        }
+        Mode::Db(x) => {
+            if let Outcome::Leave { saved } = x.key(k) {
                 app.mode = Mode::Normal;
                 if saved {
                     app.load(app.cwd.clone());
@@ -679,6 +689,9 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
     }
     if let Mode::Table(t) = &mut app.mode {
         return t.mouse(m);
+    }
+    if let Mode::Db(x) = &mut app.mode {
+        return x.mouse(m);
     }
     let pos = Position::new(m.column, m.row);
     let hit = app

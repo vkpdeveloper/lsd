@@ -5,6 +5,7 @@
 //! and nothing redraws unless something changed.
 
 mod app;
+mod db;
 mod git;
 mod input;
 mod menu;
@@ -324,7 +325,8 @@ impl Tui {
                 self.app.git.on_diff(key, doc);
                 true
             }
-            Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) => true,
+            Msg::Db(id, reply) => self.app.on_db(id, reply),
+            Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) | Msg::DbPreview(..) => true,
         }
     }
 

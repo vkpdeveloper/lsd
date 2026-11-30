@@ -125,12 +125,13 @@ list inside lsd.
 | --- | --- |
 | `h` `j` `k` `l`, arrows | Move. In the list and columns, `h` and `l` go up and into folders |
 | `gg` `G` | First, last (or the item a count names) |
-| `Ctrl-d` `Ctrl-u`, `Ctrl-f` `Ctrl-b` | Half a page, a page |
+| `Ctrl-d` `Ctrl-u`, Page Down Page Up | Half a page, a page |
 | `H` `M` `L` | Top, middle, bottom of the screen |
 | `0` `$` | Start, end of a row of icons |
-| `f`x `F`x `;` `,` | Next, previous name starting with x |
+| `f`x `;` `,` | Next name starting with x, then the next or previous one |
 | `/` | Filter. `n` and `N` find the last filter again |
-| `Ctrl-p` `Ctrl-g` | Find files, search inside files, anywhere in the project. See [Find](#find) |
+| `Ctrl-f` `Ctrl-g` | Find files, search inside files, anywhere in the project. See [Find](#find) |
+| `F` `Ctrl-Shift-f` | Find files anywhere in your home folder |
 | `Enter` | Open: folders and archives in place, CSV files as a table, SQLite databases in the explorer, documents in Leaf, text and code in your editor, the rest in their app |
 | `gx` | Open in the default app |
 | `-` `Backspace` | Enclosing folder |
@@ -288,11 +289,17 @@ Password protected zips, 7z and RAR files aren't supported.
 
 ## Find
 
-`Ctrl-p` finds files and folders by name anywhere in the project, and
+`Ctrl-f` finds files and folders by name anywhere in the project, and
 `Ctrl-g` finds lines inside files. The project is the git repository you are
-in, else the current folder. Names match with a few typos allowed, and files
-you open often and recently come first. Files that `.gitignore` leaves out
-are left out here too.
+in, else the current folder. `F` finds them anywhere in your home folder, and
+so does `Ctrl-Shift-f` in terminals that tell it apart from `Ctrl-f`, such as
+Ghostty and kitty. Names match with a few typos allowed, and files you open
+often and recently come first.
+
+Files that `.gitignore` leaves out are left out here too, and so is the
+`.git` folder. Outside a git repository, which includes the home folder,
+hidden files and folders are left out as well, and so are folders of caches
+and installed packages, such as `node_modules` and most of `~/Library`.
 
 | Keys | |
 | --- | --- |
@@ -303,7 +310,10 @@ are left out here too.
 | `Esc` | Close |
 
 The first search in a big folder waits for its index, and the count shows
-how far it got. After that it stays up to date as files change. What you
+how far it got. After that it stays up to date as files change. The project
+and the home folder each keep their own index, so going from one to the
+other doesn't wait again. Searching inside files in the home folder reads
+them as it goes, so it's slower than in a project. What you
 opened is remembered in lsd's cache folder, never in the project.
 
 ## Tables

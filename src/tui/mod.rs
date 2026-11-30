@@ -32,7 +32,10 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::crossterm::terminal::{
     self as cterm, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -70,18 +73,20 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     };
 
     // Before raw mode and before anything reads input.
-    let theme = Theme::detect(term.truecolor);
+    let answers = crate::term::ask(Duration::from_millis(100));
+    let theme = Theme::detect(answers.colors, term.truecolor);
 
     let (tx, rx) = mpsc::channel();
     let app = App::new(dir, select, opts.sort, opts.show_hidden, tx.clone());
     let load = Loader::new(&tx);
     let input = Input::spawn(tx.clone());
 
-    let mut terminal = setup()?;
+    let mut terminal = setup(answers.kitty_keys)?;
     let mut tui = Tui {
         app,
         load,
         input,
+        kitty_keys: answers.kitty_keys,
         pics: Pics::new(term),
         theme,
         icons: Icons::resolve(None),
@@ -92,7 +97,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     };
     let result = tui.run(&mut terminal, rx);
     let cleanup = tui.pics.cleanup();
-    restore(&mut terminal, &cleanup);
+    restore(&mut terminal, &cleanup, tui.kitty_keys);
 
     if std::env::var_os("LSD_FRAME_STATS").is_some() {
         tui.report_frames();
@@ -112,10 +117,17 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     result
 }
 
-fn setup() -> anyhow::Result<Terminal<Backend>> {
+/// With `kitty_keys`, the terminal said it speaks the kitty keyboard protocol,
+/// so it's asked to tell apart keys it otherwise sends the same, like
+/// Ctrl-Shift-f and Ctrl-f. That's turned off again before anything else gets
+/// the terminal.
+fn setup(kitty_keys: bool) -> anyhow::Result<Terminal<Backend>> {
     enable_raw_mode()?;
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if kitty_keys {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = execute!(
             io::stdout(),
             DisableMouseCapture,
@@ -127,12 +139,23 @@ fn setup() -> anyhow::Result<Terminal<Backend>> {
     }));
     let mut out = BufWriter::with_capacity(1 << 16, io::stdout());
     execute!(out, EnterAlternateScreen, EnableMouseCapture, cursor::Hide)?;
+    if kitty_keys {
+        execute!(out, PUSH_KEYS)?;
+    }
     Ok(Terminal::new(CrosstermBackend::new(out))?)
 }
 
-fn restore(terminal: &mut Terminal<Backend>, cleanup: &[u8]) {
+/// Only what tells keys apart: key releases, and keys as codes instead of
+/// text, would change what every other key sends.
+const PUSH_KEYS: PushKeyboardEnhancementFlags =
+    PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES);
+
+fn restore(terminal: &mut Terminal<Backend>, cleanup: &[u8], kitty_keys: bool) {
     let out = terminal.backend_mut();
     let _ = out.write_all(cleanup);
+    if kitty_keys {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
     let _ = disable_raw_mode();
 }
@@ -202,6 +225,8 @@ struct Tui {
     pics: Pics,
     theme: Theme,
     icons: Icons,
+    /// Whether keys are reported the kitty way. See `setup`.
+    kitty_keys: bool,
     clicks: input::Clicks,
     /// Whether the terminal was last told to capture the mouse.
     mouse: bool,
@@ -291,6 +316,10 @@ impl Tui {
         self.input.pause();
         terminal.backend_mut().write_all(&self.pics.halt())?;
         terminal.clear()?;
+        // The editor may not understand keys reported the kitty way.
+        if self.kitty_keys {
+            execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+        }
         execute!(terminal.backend_mut(), DisableMouseCapture, cursor::Show)?;
         disable_raw_mode()?;
         let result = match &handoff {
@@ -303,6 +332,9 @@ impl Tui {
         };
         enable_raw_mode()?;
         execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
+        if self.kitty_keys {
+            execute!(terminal.backend_mut(), PUSH_KEYS)?;
+        }
         if self.app.mouse {
             execute!(terminal.backend_mut(), EnableMouseCapture)?;
         }

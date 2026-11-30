@@ -212,8 +212,8 @@ pub struct App {
     pub filter: String,
     /// The last filter typed, for `n` and `N`.
     pub search: String,
-    /// The last `f` or `F` jump (letter, backwards), for `;` and `,`.
-    pub find: Option<(char, bool)>,
+    /// The letter of the last `f` jump, for `;` and `,`.
+    pub find: Option<char>,
     /// A vim command typed so far.
     pub keys: Pending,
     pub mode: Mode,

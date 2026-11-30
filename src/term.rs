@@ -254,15 +254,44 @@ fn luma((r, g, b): Rgb) -> f32 {
     0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
 }
 
-/// Asks the terminal for its colors with OSC 10/11, using a DA1 request as a
-/// sentinel so terminals that ignore the question answer right away. Must be
-/// called before anything else reads stdin. Returns None if the terminal does
-/// not answer within `timeout`.
-pub fn query_colors(timeout: Duration) -> Option<Colors> {
-    let reply = query_tty(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c", timeout)?;
-    let fg = parse_osc_color(&reply, "10;")?;
-    let bg = parse_osc_color(&reply, "11;")?;
-    Some(Colors { fg, bg })
+/// What the terminal says about itself when lsd starts.
+pub struct Answers {
+    pub colors: Option<Colors>,
+    /// It speaks the kitty keyboard protocol, so it can tell keys apart that
+    /// other terminals send the same, like Ctrl-Shift-f and Ctrl-f.
+    pub kitty_keys: bool,
+}
+
+/// Asks the terminal for its colors with OSC 10/11, and whether it speaks the
+/// kitty keyboard protocol, using a DA1 request as a sentinel so terminals
+/// that ignore the questions answer right away. Must be called before
+/// anything else reads stdin. Colors are None if the terminal does not
+/// answer within `timeout`.
+pub fn ask(timeout: Duration) -> Answers {
+    let Some(reply) = query_tty(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[c", timeout) else {
+        return Answers {
+            colors: None,
+            kitty_keys: false,
+        };
+    };
+    let fg = parse_osc_color(&reply, "10;");
+    let bg = parse_osc_color(&reply, "11;");
+    Answers {
+        colors: fg.zip(bg).map(|(fg, bg)| Colors { fg, bg }),
+        kitty_keys: kitty_keys(&reply),
+    }
+}
+
+/// Whether `reply` answers `CSI ? u` with the flags in use: `CSI ? flags u`.
+/// The DA1 answer starts the same but ends in `c`.
+fn kitty_keys(reply: &str) -> bool {
+    reply.match_indices("\x1b[?").any(|(at, m)| {
+        let rest = &reply[at + m.len()..];
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[digits..].starts_with('u')
+    })
 }
 
 /// Writes `request` to the controlling terminal and collects the reply until a
@@ -360,6 +389,14 @@ mod tests {
         assert_eq!(parse_osc_color(reply, "10;"), Some((255, 255, 255)));
         assert_eq!(parse_osc_color(reply, "11;"), Some((30, 30, 46)));
         assert!(da1_done(reply.as_bytes()));
+    }
+
+    #[test]
+    fn notices_the_kitty_keyboard_protocol() {
+        assert!(kitty_keys("\x1b[?0u\x1b[?62;22c"));
+        assert!(kitty_keys("\x1b]11;rgb:0/0/0\x07\x1b[?15u\x1b[?62c"));
+        assert!(!kitty_keys("\x1b[?62;22c"));
+        assert!(!kitty_keys(""));
     }
 
     #[test]

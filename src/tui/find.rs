@@ -1,13 +1,15 @@
-//! Find anywhere: files by name (Ctrl-p) or lines by content (Ctrl-g) in the
-//! whole project, over the browser, with fff's typo tolerant matching and
-//! ranking by what was opened recently and often.
+//! Find anywhere: files by name (Ctrl-f) or lines by content (Ctrl-g) in the
+//! whole project, or in the home folder (F, Ctrl-Shift-f), over the browser,
+//! with fff's typo tolerant matching and ranking by what was opened recently
+//! and often.
 //!
 //! The project is the git repository holding the current folder, else the
 //! folder itself. fff indexes it on a background thread and keeps it current
-//! with a watcher, so opening the finder again is instant. Each keystroke
-//! sends a search to that thread, which runs only the newest one; a newer
-//! search also stops a content search still going. Replies carry their
-//! search's number, so late ones are dropped.
+//! with a watcher, so opening the finder again is instant. The home folder
+//! has an index of its own, so going between the two doesn't index again.
+//! Each keystroke sends a search to that thread, which runs only the newest
+//! one; a newer search also stops a content search still going. Replies carry
+//! their search's number, so late ones are dropped.
 //!
 //! fff keeps what was opened in an LMDB file in lsd's cache folder. Its
 //! logging and crash handlers are never installed, so it writes nothing to
@@ -43,6 +45,7 @@ use crate::editor;
 use crate::entry::Entry;
 use crate::fmt;
 use crate::git::Repo;
+use crate::places;
 
 /// Names shown for a query. Past this, typing more is quicker than scrolling.
 const NAMES: usize = 200;
@@ -59,6 +62,14 @@ const SETTLE: Duration = Duration::from_millis(120);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Bytes read on each side of a content match for its preview.
 const AROUND: u64 = 16 << 10;
+
+/// Where the finder looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The git repository holding the current folder, else the folder.
+    Project,
+    Home,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -258,9 +269,17 @@ fn search_root(dir: &Path) -> PathBuf {
     Repo::find(dir).map_or_else(|| dir.to_path_buf(), |r| r.root)
 }
 
-pub fn open(app: &mut App, kind: Kind) {
+pub fn open(app: &mut App, scope: Scope, kind: Kind) {
+    let root = match scope {
+        Scope::Project => Some(search_root(&app.cwd)),
+        Scope::Home => places::home_dir(),
+    };
+    let Some(root) = root else {
+        app.fail("No home folder: $HOME isn't set");
+        return;
+    };
     let f = &mut app.finder;
-    f.root = search_root(&app.cwd);
+    f.root = root;
     f.kind = kind;
     f.query.clear();
     f.items.clear();
@@ -1009,11 +1028,20 @@ fn run(jobs: Receiver<Job>, tx: Sender<Msg>) {
 }
 
 struct Engine {
-    picker: SharedFilePicker,
+    /// The project's index, and the home folder's, kept apart so going from
+    /// one to the other doesn't index again.
+    project: Index,
+    home: Index,
+    home_dir: Option<PathBuf>,
     frecency: SharedFrecency,
+    tx: Sender<Msg>,
+}
+
+#[derive(Default)]
+struct Index {
+    picker: SharedFilePicker,
     /// The folder the picker indexes.
     root: Option<PathBuf>,
-    tx: Sender<Msg>,
 }
 
 impl Engine {
@@ -1031,9 +1059,10 @@ impl Engine {
             Err(_) => SharedFrecency::noop(),
         };
         Engine {
-            picker: SharedFilePicker::default(),
+            project: Index::default(),
+            home: Index::default(),
+            home_dir: places::home_dir(),
             frecency,
-            root: None,
             tx,
         }
     }
@@ -1044,22 +1073,27 @@ impl Engine {
 
     /// Runs `search`. Returns a job that came in while it waited for the index.
     fn search(&mut self, search: Search, jobs: &Receiver<Job>) -> Option<Job> {
-        if self.root.as_deref() != Some(search.root.as_path()) {
-            self.root = None;
+        let at_home = self.home_dir.as_ref() == Some(&search.root);
+        let index = if at_home {
+            &mut self.home
+        } else {
+            &mut self.project
+        };
+        let picker = index.picker.clone();
+        if index.root.as_deref() != Some(search.root.as_path()) {
+            index.root = None;
             let options = FilePickerOptions {
                 base_path: search.root.to_string_lossy().into_owned(),
                 // The content index reads every file once the scan is done:
                 // worth it for a project, too much for a home folder.
-                enable_content_indexing: search.root.join(".git").exists(),
+                enable_content_indexing: !at_home && search.root.join(".git").exists(),
                 enable_home_dir_scanning: true,
                 ..Default::default()
             };
             // A new picker replaces and stops the old one.
-            if let Err(err) = FilePicker::new_with_shared_state(
-                self.picker.clone(),
-                self.frecency.clone(),
-                options,
-            ) {
+            if let Err(err) =
+                FilePicker::new_with_shared_state(picker.clone(), self.frecency.clone(), options)
+            {
                 let text = match err {
                     fff_search::Error::FilesystemRoot(_) => {
                         "Too big to search: the whole disk".into()
@@ -1072,7 +1106,7 @@ impl Engine {
                 });
                 return None;
             }
-            self.root = Some(search.root.clone());
+            index.root = Some(search.root.clone());
         }
         // Names are searchable once the whole tree is walked. Until then,
         // show how far it got, and give way to a newer search.
@@ -1080,8 +1114,7 @@ impl Engine {
             if search.abort.load(Ordering::Relaxed) {
                 return None;
             }
-            let progress = self
-                .picker
+            let progress = picker
                 .read()
                 .ok()
                 .and_then(|p| p.as_ref().map(|p| p.get_scan_progress()));
@@ -1100,14 +1133,14 @@ impl Engine {
             }
         }
         match search.kind {
-            Kind::Files => self.names(&search),
-            Kind::Text => self.grep(&search),
+            Kind::Files => self.names(&picker, &search),
+            Kind::Text => self.grep(&picker, &search),
         }
         None
     }
 
-    fn names(&self, search: &Search) {
-        let Ok(guard) = self.picker.read() else {
+    fn names(&self, picker: &SharedFilePicker, search: &Search) {
+        let Ok(guard) = picker.read() else {
             return;
         };
         let Some(picker) = guard.as_ref() else { return };
@@ -1158,7 +1191,7 @@ impl Engine {
 
     /// Sends content matches a page at a time, until the project is done,
     /// enough are found, or a newer search stops it.
-    fn grep(&self, search: &Search) {
+    fn grep(&self, picker: &SharedFilePicker, search: &Search) {
         if search.query.trim().is_empty() {
             self.send(Reply::Results {
                 search: search.id,
@@ -1176,7 +1209,7 @@ impl Engine {
             // Copied out in a block, so the picker is free again while the
             // page goes out.
             let (mut items, next) = {
-                let Ok(guard) = self.picker.read() else {
+                let Ok(guard) = picker.read() else {
                     return;
                 };
                 let Some(picker) = guard.as_ref() else { return };
@@ -1265,10 +1298,19 @@ impl Engine {
         if tracker.track_access(path).is_err() {
             return;
         }
-        if let Ok(mut picker) = self.picker.write()
-            && let Some(picker) = picker.as_mut()
-        {
-            let _ = picker.update_single_file_frecency(path, tracker);
+        for index in [&self.project, &self.home] {
+            if !index
+                .root
+                .as_ref()
+                .is_some_and(|root| path.starts_with(root))
+            {
+                continue;
+            }
+            if let Ok(mut picker) = index.picker.write()
+                && let Some(picker) = picker.as_mut()
+            {
+                let _ = picker.update_single_file_frecency(path, tracker);
+            }
         }
     }
 }

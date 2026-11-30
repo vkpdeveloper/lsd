@@ -12,7 +12,7 @@ use ratatui::layout::Position;
 
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::extract;
-use super::find::{self, Kind};
+use super::find::{self, Kind, Scope};
 use super::git;
 use super::menu;
 use super::table::Outcome;
@@ -86,14 +86,14 @@ enum Motion {
     Last,
     RowStart,
     RowEnd,
-    /// Half pages (Ctrl-d, Ctrl-u) or whole ones (Ctrl-f, Ctrl-b), down
+    /// Half pages (Ctrl-d, Ctrl-u) or whole ones (Page Down, Ctrl-b), down
     /// when positive.
     Page {
         halves: isize,
     },
     /// `H`, `M`, `L`.
     Screen(Align),
-    /// The next name starting with a letter: `f`, `F`, `;`, `,`.
+    /// The next name starting with a letter: `f`, `;`, `,`.
     Find {
         c: char,
         back: bool,
@@ -108,13 +108,29 @@ enum Motion {
 pub fn handle(app: &mut App, clicks: &mut Clicks, event: Event) -> bool {
     match event {
         Event::Key(k) if k.kind != KeyEventKind::Release => {
-            key(app, k);
+            key(app, as_always(k));
             true
         }
         Event::Mouse(m) => mouse(app, clicks, m),
         Event::Resize(..) => true,
         _ => false,
     }
+}
+
+/// Terminals that report keys the kitty way tell Ctrl-[, Ctrl-i and Ctrl-m
+/// apart from Esc, Tab and Enter, which they always were elsewhere. They stay
+/// the same keys here.
+fn as_always(k: KeyEvent) -> KeyEvent {
+    if k.modifiers != KeyModifiers::CONTROL {
+        return k;
+    }
+    let code = match k.code {
+        KeyCode::Char('[') => KeyCode::Esc,
+        KeyCode::Char('i') => KeyCode::Tab,
+        KeyCode::Char('m') => KeyCode::Enter,
+        _ => return k,
+    };
+    KeyEvent::new(code, KeyModifiers::NONE)
 }
 
 fn key(app: &mut App, k: KeyEvent) {
@@ -187,14 +203,20 @@ fn vim(app: &mut App, k: KeyEvent) {
         return;
     }
     let count = keys.total();
-    let key: Key = (keys.prefix.take(), k.code, ctrl);
+    // Ctrl-Shift-f, from terminals that tell it apart from Ctrl-f, is `F`.
+    let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+    let (code, ctrl) = match k.code {
+        KeyCode::Char('f' | 'F') if ctrl && shift => (KeyCode::Char('F'), false),
+        code => (code, ctrl),
+    };
+    let key: Key = (keys.prefix.take(), code, ctrl);
 
     // The first key of a pair waits for the second.
     if let (None, KeyCode::Char(c), false) = key {
         let pair = match (keys.op, visual) {
-            (Some(_), _) => matches!(c, 'g' | 'f' | 'F'),
-            (None, true) => matches!(c, 'g' | 'z' | 'f' | 'F'),
-            (None, false) => matches!(c, 'g' | 'z' | 'Z' | 'c' | 'f' | 'F'),
+            (Some(_), _) => matches!(c, 'g' | 'f'),
+            (None, true) => matches!(c, 'g' | 'z' | 'f'),
+            (None, false) => matches!(c, 'g' | 'z' | 'Z' | 'c' | 'f'),
         };
         if pair {
             keys.prefix = Some(c);
@@ -219,8 +241,8 @@ fn vim(app: &mut App, k: KeyEvent) {
         }
     }
     if let Some(m) = motion(app, key) {
-        if let (Some(p @ ('f' | 'F')), KeyCode::Char(c), _) = key {
-            app.find = Some((c, p == 'F'));
+        if let (Some('f'), KeyCode::Char(c), _) = key {
+            app.find = Some(c);
         }
         moved(app, keys.op.map(|(op, _)| op), m, count);
         return;
@@ -257,20 +279,20 @@ fn motion(app: &App, key: Key) -> Option<Motion> {
         (None, Char('$'), false) => Motion::RowEnd,
         (None, Char('d'), true) => Motion::Page { halves: 1 },
         (None, Char('u'), true) => Motion::Page { halves: -1 },
-        (None, Char('f'), true) | (None, PageDown, _) => Motion::Page { halves: 2 },
+        (None, PageDown, _) => Motion::Page { halves: 2 },
         (None, Char('b'), true) | (None, PageUp, _) => Motion::Page { halves: -2 },
         (None, Char('H'), false) => Motion::Screen(Align::Top),
         (None, Char('M'), false) => Motion::Screen(Align::Middle),
         (None, Char('L'), false) => Motion::Screen(Align::Bottom),
-        (Some(p @ ('f' | 'F')), Char(c), false) => Motion::Find { c, back: p == 'F' },
-        (None, Char(';'), false) => {
-            let (c, back) = app.find?;
-            Motion::Find { c, back }
-        }
-        (None, Char(','), false) => {
-            let (c, back) = app.find?;
-            Motion::Find { c, back: !back }
-        }
+        (Some('f'), Char(c), false) => Motion::Find { c, back: false },
+        (None, Char(';'), false) => Motion::Find {
+            c: app.find?,
+            back: false,
+        },
+        (None, Char(','), false) => Motion::Find {
+            c: app.find?,
+            back: true,
+        },
         (None, Char('n'), false) => Motion::Match { back: false },
         (None, Char('N'), false) => Motion::Match { back: true },
         _ => return None,
@@ -471,8 +493,9 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         }
         (None, Char('~'), false) => app.home(),
         (None, Char('/'), false) => app.mode = Mode::Filter,
-        (None, Char('p'), true) => find::open(app, Kind::Files),
-        (None, Char('g'), true) => find::open(app, Kind::Text),
+        (None, Char('f'), true) => find::open(app, Scope::Project, Kind::Files),
+        (None, Char('g'), true) => find::open(app, Scope::Project, Kind::Text),
+        (None, Char('F'), false) => find::open(app, Scope::Home, Kind::Files),
         (None, Char(':'), false) => app.mode = Mode::Command(String::new()),
         (None, Esc, _) => {
             if !app.filter.is_empty() {
@@ -952,7 +975,7 @@ mod tests {
         app
     }
 
-    /// Types keys: plain characters, or `<Esc>`, `<CR>`, `<C-x>`.
+    /// Types keys: plain characters, or `<Esc>`, `<CR>`, `<PageDown>`, `<C-x>`.
     fn press(app: &mut App, keys: &str) {
         let mut rest = keys;
         while let Some(c) = rest.chars().next() {
@@ -961,6 +984,7 @@ mod tests {
                     let (code, mods) = match &rest[1..end] {
                         "Esc" => (KeyCode::Esc, KeyModifiers::NONE),
                         "CR" => (KeyCode::Enter, KeyModifiers::NONE),
+                        "PageDown" => (KeyCode::PageDown, KeyModifiers::NONE),
                         name => {
                             let c = name.strip_prefix("C-").and_then(|n| n.chars().next());
                             (KeyCode::Char(c.unwrap()), KeyModifiers::CONTROL)
@@ -1007,7 +1031,7 @@ mod tests {
         // Half a screen of four rows.
         press(&mut app, "gg<C-d>");
         assert_eq!(app.sel, 2);
-        press(&mut app, "<C-f>");
+        press(&mut app, "<PageDown>");
         assert_eq!(app.sel, 6);
         // H, M and L use the rows on screen: c to f.
         app.scroll = 2;
@@ -1089,7 +1113,9 @@ mod tests {
         assert_eq!(app.sel, 2, "letters match either case");
         press(&mut app, ",");
         assert_eq!(app.sel, 1);
-        press(&mut app, "Fd");
+        press(&mut app, "ggfd");
+        assert_eq!(app.sel, 4);
+        press(&mut app, "gg,");
         assert_eq!(app.sel, 4, "searching back wraps around");
         // n and N repeat the last filter after it was cleared.
         app.set_filter("ta".into());

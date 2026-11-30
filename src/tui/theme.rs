@@ -8,7 +8,7 @@ use std::time::Duration;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::halfblock;
-use crate::term::{self, Colors, Rgb};
+use crate::term::{Colors, Rgb};
 
 pub struct Theme {
     /// Toolbar, sidebar and path bar.
@@ -33,9 +33,9 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// Asks the terminal for its colors. Must run before anything reads input.
-    pub fn detect(truecolor: bool) -> Theme {
-        let colors = term::query_colors(Duration::from_millis(100));
+    /// The theme for `colors`, from `term::ask`, with the terminal's own blue
+    /// when it says. Must run before anything reads input.
+    pub fn detect(colors: Option<Colors>, truecolor: bool) -> Theme {
         // Only worth a second round trip when the terminal answered the first.
         let accent = colors.and_then(|_| query_palette(4, Duration::from_millis(100)));
         Theme::new(colors, accent, truecolor)
@@ -124,8 +124,8 @@ fn contrast(a: Rgb, b: Rgb) -> f32 {
 }
 
 /// Asks for one ANSI palette entry with OSC 4, using DA1 as a sentinel like
-/// `term::query_colors` so silent terminals answer at once.
-// TODO(term): this duplicates the tty plumbing in term.rs; `query_colors` could
+/// `term::ask` so silent terminals answer at once.
+// TODO(term): this duplicates the tty plumbing in term.rs; `term::ask` could
 // return the accent too and this would go away.
 fn query_palette(index: u8, timeout: Duration) -> Option<Rgb> {
     let request = format!("\x1b]4;{index};?\x1b\\\x1b[c");

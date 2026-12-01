@@ -128,7 +128,8 @@ The bottom line shows the few keys that fit what is selected: `Enter Read`
 on a document, `X Extract` on an archive, `gd Diff` on a file git sees
 changed. After you copy or cut something, it shows how many, and in another
 folder `p Paste here`. Wait after the first key of a pair, such as `g`, `z`
-or `y`, and a panel lists the keys that can follow. `Esc` cancels.
+or `y`, and a panel lists the keys that can follow. `Esc` cancels. Every key
+can be changed in [Settings](#settings).
 
 | Keys | |
 | --- | --- |
@@ -170,6 +171,7 @@ or `y`, and a panel lists the keys that can follow. `Esc` cancels.
 | `s` `S` | Sort by, reverse |
 | `O` | Show in Finder |
 | `:cd path`, `:12` | Go to a folder, to item 12 |
+| `g,` `:settings` | Settings. See [Settings](#settings) |
 | `t` | New tab on this folder |
 | `gt` `gT` | Next, previous tab. `3gt` goes to the third |
 | `q` `:q` | Close the tab, or quit on the last one |
@@ -187,6 +189,159 @@ show it, or its `×` to close it. A middle click on a folder opens it in a new
 tab. Each tab keeps its own folder, history, view, sort and filter, and the
 clipboard is shared, so you can copy in one tab and paste in another. With the
 [shell setup](#shell-setup), the shell ends up in the folder of the tab you quit from.
+
+## Settings
+
+`g,` (or `:settings`) opens the settings: how the browser starts, and every
+key. `j` `k` move and `h` `l` change a setting. On a key, `Enter` waits for
+you to press the new keys and a second `Enter` saves them, `a` adds another
+key for the same thing and `x` removes one. `r` puts back the default, and
+`e` opens the file in your [editor](#editor). lsd reads the file again when
+you quit the editor.
+
+Every change is saved right away to `~/.config/lsd/config`, or
+`$XDG_CONFIG_HOME/lsd/config` when that is set. The file works like
+[Ghostty's](https://ghostty.org/docs/config): one `name = value` per line,
+`#` for comments, and a later line wins over an earlier one.
+
+```
+view = list
+show-hidden-files = true
+sort = size
+keybind = ctrl+d=half_page_down
+keybind = g>h=home
+keybind = n=unbind
+```
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `view` | `icons` `list` `columns` `gallery` | `icons` |
+| `show-hidden-files` | `true` `false` | `false` |
+| `sort` | `name` `kind` `date` `size` | `name` |
+| `sort-reverse` | `true` `false` | `false` |
+| `folders-first` | `true` `false` | `false` |
+| `preview-pane` | `true` `false` | `true` |
+| `sidebar` | `true` `false` | `true` |
+| `mouse` | `true` `false` | `true` |
+| `icons` | `emoji` `nerd` `none` | `emoji` |
+
+Hidden files, the sort and the icons apply to printing too. Flags such as
+`-a`, `-t` and `-r`, and `LSD_ICONS`, win over the file. Keys such as `.`
+and `zs` change the browser until you quit, without touching the file. When
+a line is wrong, lsd says which one and skips it.
+
+### Keys
+
+`keybind = trigger=action` binds keys the way Ghostty does:
+
+- A key takes its modifiers before it, joined by `+`: `ctrl+d`,
+  `ctrl+shift+f`, `alt+enter`. The modifiers are `ctrl`, `alt`, `shift` and
+  `super`. `G` and `shift+g` are the same key.
+- `>` joins keys pressed one after the other: `g>g`, `z>h`.
+- Keys with names: `enter`, `escape`, `tab`, `backspace`, `delete`,
+  `insert`, `space`, `up` `down` `left` `right` (or `arrow_up` and so on),
+  `home`, `end`, `page_up`, `page_down` and `f1` to `f24`.
+- `keybind = x=unbind` frees `x` and the keys that start with it.
+  `keybind = clear` frees every key, the defaults too.
+- Binding `g` alone frees `gg`, `gx` and the rest, and binding `g>q` frees
+  `g` if it did something alone. `y` and `d` keep the keys after them,
+  since they wait for a move (`yj`, `dG`).
+- Keys after `y` and `d` come first: with `n` bound to `down`, `yn` still
+  copies the name, and `y` `Ctrl-n` copies this and the next.
+- `1` to `9` can't start a key, since they make counts.
+
+The settings screen refuses a key that would break others and says why.
+
+<details>
+<summary>Every action, with its default keys</summary>
+
+| Action | Default keys | |
+| --- | --- | --- |
+| `down` | `j` `ctrl+n` `down` | Down |
+| `up` | `k` `up` | Up |
+| `left` | `h` `left` | Left, or out of the folder |
+| `right` | `l` `right` | Right, or into the folder |
+| `first` | `g>g` `home` | First item |
+| `last` | `G` `end` | Last item |
+| `row_start` | `0` `^` | Start of the row |
+| `row_end` | `$` | End of the row |
+| `half_page_down` | `ctrl+d` | Half page down |
+| `half_page_up` | `ctrl+u` | Half page up |
+| `page_down` | `page_down` | Page down |
+| `page_up` | `ctrl+b` `page_up` | Page up |
+| `screen_top` | `H` | Top of the screen |
+| `screen_middle` | `M` | Middle of the screen |
+| `screen_bottom` | `L` | Bottom of the screen |
+| `jump_to_letter` | `f` | Next name starting with a letter |
+| `next_letter` | `;` | Same letter, next |
+| `previous_letter` | `,` | Same letter, previous |
+| `scroll_down` | `ctrl+e` | Scroll down |
+| `scroll_up` | `ctrl+y` | Scroll up |
+| `open` | `enter` | Open |
+| `open_default` | `g>x` | Open in default app |
+| `parent` | `-` `backspace` | Enclosing folder |
+| `back` | `ctrl+o` `[` | Back |
+| `forward` | `tab` `]` | Forward |
+| `home` | `~` | Home |
+| `pick_place` | `g>s` | Pick a place in the sidebar |
+| `command_line` | `:` | Command line |
+| `settings` | `g>,` | Settings |
+| `filter` | `/` | Filter |
+| `next_match` | `n` | Next match |
+| `previous_match` | `N` | Previous match |
+| `find_files` | `ctrl+f` | Find files in the project |
+| `search_text` | `ctrl+g` | Search inside files |
+| `find_home` | `F` `ctrl+shift+f` | Find files in home |
+| `clear` | `escape` | Clear filter, then marks |
+| `quick_look` | `space` | Quick Look |
+| `copy` | `y` | Copy |
+| `cut` | `d` | Cut |
+| `copy_selection` | `Y` | Copy the selection |
+| `cut_selection` | `x` | Cut the selection |
+| `paste` | `p` `P` | Paste |
+| `copy_path` | `y>p` | Copy path |
+| `copy_name` | `y>n` | Copy name |
+| `select_range` | `v` `V` | Select a range |
+| `other_end` | `o` | Other end of the range |
+| `mark` | `m` | Mark |
+| `rename` | `r` | Rename |
+| `rename_at_start` | `I` | Rename from the start |
+| `rename_at_end` | `A` | Rename from the end |
+| `replace_name` | `c>w` | Replace the name |
+| `replace_all` | `c>c` `C` | Replace name and extension |
+| `rename_many` | `R` | Rename many in your editor |
+| `new_folder` | `a` | New folder |
+| `extract` | `X` | Extract an archive |
+| `trash` | `D` `delete` | Move to Trash |
+| `undo` | `u` | Undo |
+| `redo` | `ctrl+r` | Redo |
+| `tasks` | `w` | Copies and moves in progress |
+| `reveal` | `O` | Show in Finder |
+| `view_icons` | `z>i` | Icons |
+| `view_list` | `z>l` | List |
+| `view_columns` | `z>c` | Columns |
+| `view_gallery` | `z>g` | Gallery |
+| `align_top` | `z>t` | Selection at the top |
+| `align_middle` | `z>z` | Selection in the middle |
+| `align_bottom` | `z>b` | Selection at the bottom |
+| `toggle_hidden` | `z>h` `.` | Hidden files |
+| `toggle_env_values` | `z>v` | .env values |
+| `toggle_preview` | `z>p` | Preview pane |
+| `toggle_sidebar` | `z>s` | Sidebar |
+| `toggle_mouse` | `z>m` | Mouse |
+| `sort` | `s` | Sort by |
+| `reverse_sort` | `S` | Reverse the order |
+| `diff` | `g>d` | Diff |
+| `full_diff` | `g>D` | Full-screen diff |
+| `help` | `?` | All keys |
+| `new_tab` | `t` | New tab |
+| `next_tab` | `g>t` | Next tab |
+| `previous_tab` | `g>T` | Previous tab |
+| `close_tab` | `q` | Close tab, quit on the last |
+| `quit` | `Z>Z` `Z>Q` | Quit |
+| `quit_stay_put` | `Q` | Quit, shell stays put |
+
+</details>
 
 ## Rename many
 

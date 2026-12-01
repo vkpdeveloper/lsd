@@ -2035,6 +2035,30 @@ impl Clear<'_> {
     }
 }
 
+/// Deletes `path` for good, with the same care as clearing: only the user's
+/// own files below `home`, never through a symlink or onto another disk.
+/// Returns the disk space freed. Whatever is left couldn't be deleted.
+pub fn delete(path: &Path, home: &Path) -> u64 {
+    let Some(guard) = Guard::new(home) else {
+        return 0;
+    };
+    let freed = AtomicU64::new(0);
+    let add = |bytes| {
+        freed.fetch_add(bytes, Relaxed);
+    };
+    let progress = Progress::default();
+    let kept = Mutex::new(Vec::new());
+    let clear = Clear {
+        guard: &guard,
+        progress: &progress,
+        freed: &add,
+        kept: &kept,
+        left_out: &[],
+    };
+    tree::pool().install(|| clear.remove(path));
+    freed.into_inner()
+}
+
 /// Whether an emulator has `avd` open. A running emulator writes its pid
 /// into hardware-qemu.ini.lock, but a crash leaves the file behind, so the
 /// pid must still be an emulator.

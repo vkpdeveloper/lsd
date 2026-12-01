@@ -10,7 +10,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
-use super::app::{App, Hit, Mode, Rename, View};
+use super::app::{App, Confirm, Hit, Mode, Rename, View, describe_items};
 use super::extract;
 use super::find;
 use super::git;
@@ -525,30 +525,46 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     match &app.mode {
         Mode::Normal if app.on_storage => storage::hints(buf, area, app, th),
         Mode::Normal | Mode::Visual(_) => hints::browse(buf, area, app, cx),
-        Mode::Confirm(paths) => {
-            let what = match paths.as_slice() {
-                [one] => format!(
-                    "“{}”",
-                    one.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                many => format!("{} items", many.len()),
+        Mode::Confirm(confirm) => {
+            let gone = |paths: &[PathBuf]| match paths {
+                [_] => "It can't be put back.",
+                _ => "They can't be put back.",
             };
-            let x = text(
-                buf,
-                x,
-                y,
-                &format!("Move {what} to the Trash?   "),
-                w,
-                Style::new(),
-            );
-            let drawn = keys_at(
-                buf,
-                x,
-                y,
-                area.right().saturating_sub(x),
-                &[("y", "Move"), ("n", "Cancel")],
-                th,
-            );
+            // The question, a warning, and a short question for when the
+            // keys wouldn't fit after the others.
+            let (ask, warn, short, yes) = match confirm {
+                Confirm::Trash(paths) => (
+                    format!("Move {} to the Trash?", describe_items(paths)),
+                    "",
+                    "Move to the Trash?",
+                    "Move",
+                ),
+                Confirm::Delete(paths) => (
+                    format!("Delete {} for good?", describe_items(paths)),
+                    gone(paths),
+                    "Delete for good?",
+                    "Delete",
+                ),
+                Confirm::Empty { items, bytes } => {
+                    let size = bytes.map(|b| format!(", {}", fmt::size(b)));
+                    let what = describe_items(items);
+                    (
+                        format!("Empty the Trash, {what}{}?", size.unwrap_or_default()),
+                        gone(items),
+                        "Empty the Trash?",
+                        "Empty",
+                    )
+                }
+            };
+            let pairs = [("y", yes), ("n", "Cancel")];
+            let room = w.saturating_sub(3 + keys_width(&pairs)) as usize;
+            let full = format!("{ask} {warn}");
+            let line = [full.trim_end(), &ask, short]
+                .into_iter()
+                .find(|line| fmt::width(line) <= room)
+                .unwrap_or(short);
+            let x = text(buf, x, y, &format!("{line}   "), w, Style::new());
+            let drawn = keys_at(buf, x, y, area.right().saturating_sub(x), &pairs, th);
             for (rect, c) in drawn.into_iter().zip(['y', 'n']) {
                 app.hits.push((rect, Hit::Key(KeyCode::Char(c))));
             }

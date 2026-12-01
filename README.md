@@ -162,7 +162,8 @@ can be changed in [Settings](#settings).
 | `R` | Rename many in your editor. See [Rename many](#rename-many) |
 | `a` | New folder |
 | `X` | Extract an archive. See [Archives](#archives) |
-| `D` `Delete` | Move to the Trash |
+| `D` `Delete` | Move to the Trash. In the Trash, delete for good |
+| `E` | Empty the Trash |
 | `w` | Tasks: copies, moves and moves to the Trash, with their progress. `x` stops the selected one, `Esc` closes |
 | `u` `Ctrl-r` | Undo, redo. See [Undo](#undo) |
 | `Space` | Quick Look |
@@ -320,6 +321,7 @@ The settings screen refuses a key that would break others and says why.
 | `new_folder` | `a` | New folder |
 | `extract` | `X` | Extract an archive |
 | `trash` | `D` `delete` | Move to Trash |
+| `empty_trash` | `E` | Empty the Trash |
 | `undo` | `u` | Undo |
 | `redo` | `ctrl+r` | Redo |
 | `tasks` | `w` | Copies and moves in progress |
@@ -371,6 +373,7 @@ archive and moving to the Trash.
 - Undoing a new folder removes it, or moves it to the Trash if something is in
   it now.
 - Undoing a move to the Trash puts the items back where they were.
+- Deleting in the Trash, and emptying it, can't be undone, so both ask first.
 - A paste or a move to the Trash you stop with `w` and `x` keeps the items it
   finished, and `u` undoes those. The item it was on is left as it was.
 

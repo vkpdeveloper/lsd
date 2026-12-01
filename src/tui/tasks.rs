@@ -21,6 +21,7 @@ use super::theme::Theme;
 use super::ui::{fill, keys_at, keys_width, text, text_right};
 use super::undo::{Action, Note, Step};
 use super::work::{Done, Msg};
+use crate::df::clutter;
 use crate::fmt;
 use crate::fsops::{self, Progress, Size, Watch};
 
@@ -587,9 +588,65 @@ pub fn trash(paths: &[PathBuf], report: Report) -> Done {
     }
 }
 
+/// Deletes `paths`, which are in the Trash already, for good, one at a time.
+/// Nothing goes in the journal: they can't be put back.
+pub fn delete(paths: &[PathBuf], emptying: bool, home: &Path, report: Report) -> Done {
+    let mut progress = Progress {
+        total: Some(Size {
+            bytes: 0,
+            files: paths.len() as u64,
+        }),
+        ..Progress::default()
+    };
+    let mut freed = 0;
+    let mut deleted = 0;
+    let mut left = Vec::new();
+    let mut stopped = false;
+    for path in paths {
+        progress.file = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !report(&progress) {
+            stopped = true;
+            break;
+        }
+        freed += clutter::delete(path, home);
+        if std::fs::symlink_metadata(path).is_ok() {
+            left.push(path.clone());
+        } else {
+            fsops::untrashed(path);
+            deleted += 1;
+        }
+        progress.done.files += 1;
+    }
+    let freed = if freed > 0 {
+        format!(", freed {}", fmt::size(freed))
+    } else {
+        String::new()
+    };
+    let text = if !left.is_empty() {
+        format!("Could not delete {}", describe_items(&left))
+    } else if stopped {
+        stopped_text(deleted, paths.len(), "deleting", "deleted") + &freed
+    } else if emptying {
+        format!("Emptied the Trash{freed}")
+    } else {
+        format!("Deleted {}{freed}", describe_items(paths))
+    };
+    Done {
+        text,
+        error: !left.is_empty(),
+        select: None,
+        journal: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
     use crate::fsops::tests::TempDir;
@@ -618,6 +675,49 @@ mod tests {
             })
             .collect();
         (paths, dest)
+    }
+
+    #[test]
+    fn emptying_the_trash_deletes_what_is_in_it_and_nothing_a_link_points_to() {
+        let tmp = TempDir::new();
+        let home = tmp.path().join("home");
+        let trash = home.join(".Trash");
+        let album = trash.join("album");
+        fs::create_dir_all(album.join("locked")).unwrap();
+        fs::write(album.join("locked/1.jpg"), vec![7; 9000]).unwrap();
+        fs::set_permissions(album.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+        fs::write(trash.join("song.mp3"), "la").unwrap();
+        fs::write(home.join("keep.txt"), "keep").unwrap();
+        symlink(home.join("keep.txt"), trash.join("link")).unwrap();
+
+        let paths = [album, trash.join("song.mp3"), trash.join("link")];
+        let done = delete(&paths, true, &home, &mut |_| true);
+
+        assert!(!done.error, "{}", done.text);
+        assert!(
+            done.text.starts_with("Emptied the Trash, freed "),
+            "{}",
+            done.text
+        );
+        assert!(done.journal.is_none(), "nothing to undo");
+        assert!(names(&trash).is_empty());
+        assert_eq!(fs::read_to_string(home.join("keep.txt")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn deleting_stops_between_items() {
+        let tmp = TempDir::new();
+        let home = tmp.path().join("home");
+        let trash = home.join(".Trash");
+        fs::create_dir_all(&trash).unwrap();
+        let paths: Vec<_> = ["a", "b"].map(|n| trash.join(n)).into();
+        for path in &paths {
+            fs::write(path, "x").unwrap();
+        }
+
+        let done = delete(&paths, false, &home, &mut |p| p.done.files < 1);
+        assert!(done.text.starts_with("Stopped after deleting 1 of 2 items"));
+        assert_eq!(names(&trash), ["b"]);
     }
 
     #[test]

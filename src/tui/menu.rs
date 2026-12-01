@@ -54,6 +54,7 @@ pub enum Action {
     RenameMany,
     NewFolder,
     Trash,
+    EmptyTrash,
     Reveal,
     Hidden,
     Sort(SortKey),
@@ -90,6 +91,7 @@ impl Menu {
 pub fn open(app: &mut App, item: Option<usize>, at: Position) {
     use Action::*;
     let paste = app.clip.is_some().then_some(Paste);
+    let empty = app.showing_trash().then_some(EmptyTrash);
     let groups: Vec<Vec<Line>> = match item {
         Some(i) => {
             app.pick(i);
@@ -116,7 +118,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
                 ],
                 vec![Some(Copy), Some(Cut), paste, Some(CopyPath), Some(CopyName)],
                 vec![Some(Rename), many, Some(NewFolder), Some(Reveal)],
-                vec![Some(Trash)],
+                vec![Some(Trash), empty],
             ]
             .into_iter()
             .map(|g| g.into_iter().flatten().map(Line::Entry).collect())
@@ -132,6 +134,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
                     .flatten()
                     .map(Line::Entry)
                     .collect(),
+                empty.map(Line::Entry).into_iter().collect(),
                 vec![Line::Entry(Hidden)],
                 sort,
             ]
@@ -167,7 +170,10 @@ fn label(app: &App, action: Action) -> String {
         Action::Rename => "Rename",
         Action::RenameMany => return format!("Rename {} items", app.marks.len()),
         Action::NewFolder => "New folder",
+        // Items in the Trash already.
+        Action::Trash if app.showing_trash() => "Delete for good",
         Action::Trash => "Move to Trash",
+        Action::EmptyTrash => "Empty Trash",
         Action::Reveal => ui::REVEAL,
         Action::Hidden if app.hidden => "Hide hidden files",
         Action::Hidden => "Show hidden files",
@@ -197,6 +203,7 @@ fn right(app: &App, action: Action) -> Option<String> {
         Action::RenameMany => K::RenameMany,
         Action::NewFolder => K::NewFolder,
         Action::Trash => K::Trash,
+        Action::EmptyTrash => K::EmptyTrash,
         Action::Reveal => K::Reveal,
         Action::Hidden => K::ToggleHidden,
         Action::Sort(key) if key == app.sort.key => {
@@ -248,6 +255,7 @@ pub fn run(app: &mut App, i: usize) {
             let paths = app.targets();
             app.ask_trash(paths);
         }
+        Action::EmptyTrash => app.ask_empty(),
         Action::Reveal => app.show_in_finder(),
         Action::Hidden => app.toggle_hidden(),
         Action::Sort(key) => app.sort_by(key),

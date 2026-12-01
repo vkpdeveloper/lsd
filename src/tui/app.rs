@@ -27,6 +27,7 @@ use super::tasks::{self, Tasks};
 use super::undo::{self, Action, Journal, Note, Step};
 use super::work::{self, Done, Listing, Msg};
 use crate::config::{self, Prefs};
+use crate::df::clutter;
 use crate::entry::{Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::glyph::Icons;
@@ -94,8 +95,8 @@ pub enum Mode {
     /// Typing a `:` command.
     Command(String),
     Rename(Rename),
-    /// Waiting for y/n before moving these to the Trash.
-    Confirm(Vec<PathBuf>),
+    /// Waiting for y/n.
+    Confirm(Confirm),
     Help,
     QuickLook,
     /// Keys scroll the selected file's diff, in the preview pane or full screen.
@@ -224,6 +225,19 @@ const DEFER: Duration = Duration::from_millis(60);
 /// is busy the list stops moving.
 const SETTLE: Duration = Duration::from_millis(120);
 
+/// What a y/n prompt waits to do.
+pub enum Confirm {
+    /// Move these to the Trash.
+    Trash(Vec<PathBuf>),
+    /// Delete these, in the Trash already, for good.
+    Delete(Vec<PathBuf>),
+    /// Empty the Trash: what was in it when asked, and its size once measured.
+    Empty {
+        items: Vec<PathBuf>,
+        bytes: Option<u64>,
+    },
+}
+
 pub struct App {
     pub cwd: PathBuf,
     pub list: Rc<Listing>,
@@ -302,6 +316,8 @@ pub struct App {
     pub journal: Journal,
     /// Folder sizes, measured in the background.
     pub sizes: Sizes,
+    /// The home Trash: deleting inside it is for good.
+    pub trash: Option<PathBuf>,
     /// Copies, moves and moves to the Trash, running or just finished.
     pub tasks: Tasks,
     pub finder: Finder,
@@ -394,6 +410,8 @@ impl App {
             arc: Archives::new(tx.clone()),
             journal: Journal::default(),
             sizes: Sizes::new(&tx),
+            // Resolved like `cwd`, so one can be found inside the other.
+            trash: places::trash_dir().map(|t| std::fs::canonicalize(&t).unwrap_or(t)),
             tasks: Tasks::default(),
             finder: Finder::new(tx.clone()),
             quit: false,
@@ -1210,10 +1228,90 @@ impl App {
         });
     }
 
+    /// `D`: asks before moving `paths` to the Trash, or, when they are in
+    /// it already, before deleting them for good.
     pub fn ask_trash(&mut self, paths: Vec<PathBuf>) {
-        if !paths.is_empty() && !self.read_only("move to the Trash") {
-            self.mode = Mode::Confirm(paths);
+        if paths.is_empty() || self.read_only("move to the Trash") {
+            return;
         }
+        let in_trash = |p: &PathBuf| {
+            self.trash
+                .as_ref()
+                .is_some_and(|t| p.starts_with(t) && p != t)
+        };
+        self.mode = Mode::Confirm(if paths.iter().all(in_trash) {
+            Confirm::Delete(paths)
+        } else {
+            Confirm::Trash(paths)
+        });
+    }
+
+    /// Whether the folder shown is the Trash, or a folder in it.
+    pub fn showing_trash(&self) -> bool {
+        self.trash.as_ref().is_some_and(|t| self.cwd.starts_with(t))
+    }
+
+    /// `E`: asks before emptying the Trash, measuring it meanwhile.
+    pub fn ask_empty(&mut self) {
+        let Some(trash) = self.trash.clone() else {
+            return;
+        };
+        let items: Vec<PathBuf> = match std::fs::read_dir(&trash) {
+            // Finder's own .DS_Store isn't something put in the Trash.
+            Ok(entries) => entries
+                .flatten()
+                .filter(|e| e.file_name() != ".DS_Store")
+                .map(|e| e.path())
+                .collect(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(err) => {
+                return self.fail(format!(
+                    "Could not open the Trash: {}",
+                    fsops::describe(&err)
+                ));
+            }
+        };
+        if items.is_empty() {
+            return self.say("The Trash is empty");
+        }
+        let (tx, measure) = (self.tx.clone(), items.clone());
+        std::thread::spawn(move || {
+            let bytes = measure.iter().map(|p| clutter::dir_size(p)).sum();
+            let _ = tx.send(Msg::TrashSize(bytes));
+        });
+        self.mode = Mode::Confirm(Confirm::Empty { items, bytes: None });
+    }
+
+    pub fn on_trash_size(&mut self, size: u64) -> bool {
+        match &mut self.mode {
+            Mode::Confirm(Confirm::Empty { bytes, .. }) => {
+                *bytes = Some(size);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// y in a confirmation.
+    pub fn confirmed(&mut self, confirm: Confirm) {
+        let (paths, emptying) = match confirm {
+            Confirm::Trash(paths) => return self.trash(paths),
+            Confirm::Delete(paths) => (paths, false),
+            Confirm::Empty { items, .. } => (items, true),
+        };
+        let title = if emptying {
+            "Emptying the Trash".to_string()
+        } else {
+            format!("Deleting {}", describe_items(&paths))
+        };
+        self.mode = Mode::Normal;
+        for p in &paths {
+            self.marks.remove(p);
+        }
+        let home = crate::df::home();
+        self.tasks.start(&self.tx, title, move |report| {
+            tasks::delete(&paths, emptying, &home, report)
+        });
     }
 
     pub fn trash(&mut self, paths: Vec<PathBuf>) {

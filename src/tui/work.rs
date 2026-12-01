@@ -44,6 +44,8 @@ pub enum Msg {
     Find(super::find::Reply),
     /// From a copy, move or move to the Trash, by task id.
     Task(u64, super::tasks::Event),
+    /// What emptying the Trash would free.
+    TrashSize(u64),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.

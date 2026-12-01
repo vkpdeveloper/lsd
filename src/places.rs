@@ -391,15 +391,16 @@ fn unescape_octal(field: &str) -> Vec<u8> {
     out
 }
 
-/// Listing ~/.Trash needs Full Disk Access for the terminal app; without it,
-/// reading the folder fails with "Operation not permitted".
+/// The home Trash. Listing ~/.Trash needs Full Disk Access for the
+/// terminal app; without it, reading the folder fails with "Operation not
+/// permitted".
 #[cfg(target_os = "macos")]
-fn trash_dir() -> Option<PathBuf> {
+pub fn trash_dir() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".Trash"))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn trash_dir() -> Option<PathBuf> {
+pub fn trash_dir() -> Option<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())

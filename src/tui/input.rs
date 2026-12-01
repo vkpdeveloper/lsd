@@ -224,12 +224,12 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Filter => filter(app, k),
         Mode::Command(_) => command_line(app, k),
         Mode::Rename(_) => rename(app, k),
-        Mode::Confirm(paths) => {
+        Mode::Confirm(_) => {
+            let Mode::Confirm(confirm) = std::mem::replace(&mut app.mode, Mode::Normal) else {
+                return;
+            };
             if matches!(k.code, KeyCode::Char('y') | KeyCode::Enter) {
-                let paths = std::mem::take(paths);
-                app.trash(paths);
-            } else {
-                app.mode = Mode::Normal;
+                app.confirmed(confirm);
             }
         }
         Mode::Help => help(app, k),
@@ -663,6 +663,7 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
             let paths = lines(app, count);
             app.ask_trash(paths);
         }
+        A::EmptyTrash => app.ask_empty(),
         A::Rename => app.start_rename(RenameAt::Extension),
         A::RenameStart => app.start_rename(RenameAt::Start),
         A::RenameEnd => app.start_rename(RenameAt::End),
@@ -1097,7 +1098,9 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Sort};
+    use crate::fsops::tests::TempDir;
     use crate::places::{Place, PlaceKind};
+    use crate::tui::app::Confirm;
     use crate::tui::work::Listing;
 
     const DIR: &str = "/lsd-input-test";
@@ -1535,6 +1538,43 @@ mod tests {
         mouse_on(&mut app, up, NONE, Some(Hit::Menu(copy)));
         assert!(matches!(app.mode, Mode::Normal));
         assert_eq!(clip(&app), (vec!["c"], false));
+    }
+
+    #[test]
+    fn in_the_trash_d_asks_to_delete_for_good() {
+        let mut app = app(ABC);
+        app.trash = Some(PathBuf::from(DIR));
+        press(&mut app, "D");
+        assert!(matches!(app.mode, Mode::Confirm(Confirm::Delete(_))));
+        press(&mut app, "n");
+        assert!(matches!(app.mode, Mode::Normal));
+        // The Trash folder itself goes to the Trash like any other folder.
+        app.trash = Some(PathBuf::from(DIR).join("a"));
+        press(&mut app, "D");
+        assert!(matches!(app.mode, Mode::Confirm(Confirm::Trash(_))));
+    }
+
+    #[test]
+    fn e_asks_before_emptying_the_trash() {
+        let tmp = TempDir::new();
+        let trash = tmp.path().join(".Trash");
+        std::fs::create_dir(&trash).unwrap();
+        let mut app = app(ABC);
+        app.trash = Some(trash.clone());
+        press(&mut app, "E");
+        assert_eq!(app.status.as_ref().unwrap().text, "The Trash is empty");
+
+        for name in ["x", "y", ".DS_Store"] {
+            std::fs::write(trash.join(name), name).unwrap();
+        }
+        press(&mut app, "E");
+        let Mode::Confirm(Confirm::Empty { items, .. }) = &app.mode else {
+            panic!("no confirmation");
+        };
+        assert_eq!(items.len(), 2, "Finder's .DS_Store isn't counted");
+        press(&mut app, "n");
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 3);
     }
 
     #[test]

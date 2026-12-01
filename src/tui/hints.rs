@@ -349,12 +349,18 @@ fn suggest(
             .collect()
     };
     let selected = format!("{} selected", app.marks.len());
+    // In the Trash, `D` deletes for good.
+    let trash = if app.showing_trash() {
+        "Delete"
+    } else {
+        "Trash"
+    };
     if matches!(app.mode, Mode::Visual(_)) {
         // The operators act at once here, so they aren't doubled.
         let hints = [
             (A::Copy, "Copy"),
             (A::Cut, "Cut"),
-            (A::Trash, "Trash"),
+            (A::Trash, trash),
             (A::OtherEnd, "Other end"),
             (A::Clear, "Cancel"),
         ];
@@ -374,7 +380,7 @@ fn suggest(
         let keys = pick(&[
             (A::Copy, "Copy"),
             (A::Cut, "Cut"),
-            (A::Trash, "Trash"),
+            (A::Trash, trash),
             (A::Clear, esc),
         ]);
         return (Some(selected), keys);
@@ -400,6 +406,9 @@ fn suggest(
         return (None, keys);
     };
     let mut hints = Vec::new();
+    if app.showing_trash() {
+        hints.push((A::EmptyTrash, "Empty Trash"));
+    }
     // An archive is more often unpacked than looked into.
     if !e.is_dir && archive::kind(&e.name).is_some() {
         hints.push((A::Extract, "Extract"));
@@ -1043,6 +1052,21 @@ mod tests {
         });
         assert_eq!(hints(&app), ["a New folder", "- Up"]);
         assert_eq!(chip(&app, Icons::None).unwrap().paste, Some("Paste here"));
+    }
+
+    #[test]
+    fn in_the_trash_d_deletes_and_e_empties() {
+        let tmp = TempDir::new();
+        let dir = tmp.path();
+        for name in ["a", "b"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let (mut app, _rx) = browse_in(dir);
+        app.trash = Some(dir.to_path_buf());
+        let hints = |app: &App| keys_of(&suggest(app, None, ALL).1);
+        assert_eq!(hints(&app)[0], "E Empty Trash");
+        app.marks.insert(dir.join("a"));
+        assert_eq!(hints(&app), ["yy Copy", "dd Cut", "D Delete", "Esc Clear"]);
     }
 
     #[test]

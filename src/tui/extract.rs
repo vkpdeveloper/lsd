@@ -20,10 +20,11 @@ use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode};
+use super::hints;
 use super::input::word_start;
 use super::theme::Theme;
 use super::ui::{edit_line, fill, keys, keys_at, text};
-use super::undo::{Action, Step};
+use super::undo::{Action, Note, Step};
 use super::work::{Done, Msg};
 use crate::{archive, fmt, fsops};
 
@@ -293,19 +294,20 @@ impl App {
                             return;
                         };
                         // `u` moves what was extracted to the Trash.
-                        self.journal.record(Step {
+                        let step = Step {
                             label: format!("extract of “{name}”"),
                             action: Action::Trash(made),
-                        });
+                        };
                         if dest.parent() == Some(self.cwd.as_path()) {
                             self.on_done(Done {
                                 text: format!("Extracted “{name}”"),
                                 error: false,
                                 select: Some(file_name(&dest)),
-                                journal: None,
+                                journal: Some(Note::Did(step)),
                             });
                         } else {
-                            self.say(format!("Extracted “{name}” to {}", tilde(&dest)));
+                            self.journal.record(step);
+                            self.did(format!("Extracted “{name}” to {}", tilde(&dest)));
                         }
                     }
                     Err(msg) => self.fail(msg),
@@ -441,6 +443,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
         w,
         3,
     );
+    hints::backdrop(buf, area, th);
     Clear.render(rect, buf);
     fill(buf, rect, th.chrome);
     let title = format!(" Extract “{}” to ", file_name(&f.archive));

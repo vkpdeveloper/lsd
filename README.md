@@ -122,7 +122,13 @@ Printing (`lsd -l`, `lsd data.json`, `lsd | head`) works as before.
 
 The browser reads keys like vim. Counts work with moves and commands (`5j`,
 `3dd`, `10G`), and `y` and `d` take any move (`yG`, `d3j`). Press `?` for the
-list inside lsd.
+list inside lsd, grouped by task.
+
+The bottom line shows the few keys that fit what is selected: `Enter Read`
+on a document, `X Extract` on an archive, `gd Diff` on a file git sees
+changed. After you copy or cut something, it shows how many, and in another
+folder `p Paste here`. Wait after the first key of a pair, such as `g`, `z`
+or `y`, and a panel lists the keys that can follow. `Esc` cancels.
 
 | Keys | |
 | --- | --- |
@@ -203,9 +209,10 @@ archive and moving to the Trash.
   it now.
 - Undoing a move to the Trash puts the items back where they were.
 
-If the files changed since, for example an item was moved or its old name is
-taken, lsd says so and leaves everything as it is. lsd remembers what you did
-until you quit.
+After an operation, the bottom line says what was done next to `u Undo`,
+until the next key. If the files changed since, for example an item was
+moved or its old name is taken, lsd says so and leaves everything as it is.
+lsd remembers what you did until you quit.
 
 ## Folder sizes
 

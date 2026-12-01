@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Margin, Position, Rect};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, BorderType, Clear, Widget};
+use ratatui::widgets::{Clear, Widget};
 
 use super::app::{App, Hit, Mode, Rename, View};
 use super::extract;
 use super::find;
 use super::git;
+use super::hints;
 use super::menu;
 use super::pics::Pics;
 use super::tabs;
@@ -160,7 +161,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
     hints(buf, hints_row, app, cx);
     if matches!(app.mode, Mode::Help) {
-        help(buf, area, HELP, cx.th);
+        hints::help(buf, area, app, cx.th);
     }
     menu::draw(buf, area, app, cx.th);
     extract::draw(buf, area, app, cx.th);
@@ -485,14 +486,9 @@ pub fn display_name(app: &App, path: &Path) -> String {
 fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
     let (x, y) = (area.x + 2, area.y);
-    let mut w = area.width.saturating_sub(4);
-    // A half-typed vim command, in the corner like vim's showcmd.
-    let pending = app.keys.show();
-    if !pending.is_empty() {
-        text_right(buf, area.right() - 2, y, &pending, Style::new());
-        w = w.saturating_sub(fmt::width(&pending) as u16 + 2);
-    }
+    let w = area.width.saturating_sub(4);
     match &app.mode {
+        Mode::Normal | Mode::Visual(_) => hints::browse(buf, area, app, cx),
         Mode::Confirm(paths) => {
             let what = match paths.as_slice() {
                 [one] => format!(
@@ -505,7 +501,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 buf,
                 x,
                 y,
-                &format!("Move {what} to the Trash?  "),
+                &format!("Move {what} to the Trash?   "),
                 w,
                 Style::new(),
             );
@@ -521,19 +517,6 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 app.hits.push((rect, Hit::Key(KeyCode::Char(c))));
             }
         }
-        Mode::Visual(_) => {
-            let selected = format!("{} selected  ", app.marks.len());
-            let bold = Style::new().add_modifier(Modifier::BOLD);
-            let x = text(buf, x, y, &selected, w, bold);
-            let pairs = [
-                ("y", "Copy"),
-                ("d", "Cut"),
-                ("D", "Trash"),
-                ("o", "Other end"),
-                ("Esc", "Cancel"),
-            ];
-            keys(buf, x, y, (area.x + 2 + w).saturating_sub(x), &pairs, th);
-        }
         Mode::Command(line) => {
             let x = text(buf, x, y, ":", 1, Style::new());
             let chars: Vec<char> = line.chars().collect();
@@ -542,8 +525,16 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
         Mode::Rename(_) => keys(buf, x, y, w, &[("Enter", "Rename"), ("Esc", "Cancel")], th),
         Mode::Extract(_) => extract::hints(buf, x, y, w, app, th),
-        Mode::Filter => keys(buf, x, y, w, &[("Enter", "Done"), ("Esc", "Clear")], th),
+        Mode::Filter => hints::filter(buf, area, app, th),
         Mode::Find => keys(buf, x, y, w, &find::hints(&app.finder), th),
+        Mode::Menu(_) => keys(
+            buf,
+            x,
+            y,
+            w,
+            &[("j k", "Move"), ("Enter", "Choose"), ("Esc", "Close")],
+            th,
+        ),
         Mode::Sidebar(_) => keys(
             buf,
             x,
@@ -566,41 +557,13 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             ],
             th,
         ),
-        _ if app.status.is_none() && app.arc.busy() => extract::progress(buf, x, y, w, app, th),
-        _ => match &app.status {
-            Some(s) => {
-                let style = if s.error { th.error } else { Style::new() };
-                text(
-                    buf,
-                    x,
-                    y,
-                    &fmt::ellipsize_end(&s.text, w as usize),
-                    w,
-                    style,
-                );
-            }
-            None => keys(
-                buf,
-                x,
-                y,
-                w,
-                &[
-                    ("Enter", "Open"),
-                    ("Space", "Quick Look"),
-                    ("/", "Filter"),
-                    ("yy", "Copy"),
-                    ("dd", "Cut"),
-                    ("p", "Paste"),
-                    ("?", "Keys"),
-                    ("q", "Quit"),
-                ],
-                th,
-            ),
-        },
+        // The key list draws its own; the rest have screens of their own.
+        Mode::Help | Mode::QuickLook | Mode::Table(_) | Mode::Db(_) => {}
     }
 }
 
-/// "key label · key label", dropping pairs that do not fit.
+/// "key label   key label", keys bold and labels dim, dropping pairs that
+/// do not fit.
 pub fn keys(buf: &mut Buffer, x: u16, y: u16, w: u16, pairs: &[(&str, &str)], th: &Theme) {
     keys_at(buf, x, y, w, pairs, th);
 }
@@ -611,10 +574,11 @@ pub fn keys_width(pairs: &[(&str, &str)]) -> u16 {
         .iter()
         .map(|(k, l)| fmt::width(k) + 1 + fmt::width(l))
         .sum();
-    (text + fmt::width(KEYS_SEP) * pairs.len().saturating_sub(1)) as u16
+    text as u16 + KEYS_GAP * pairs.len().saturating_sub(1) as u16
 }
 
-const KEYS_SEP: &str = " · ";
+/// Blank columns between two pairs.
+const KEYS_GAP: u16 = 3;
 
 /// `keys`, returning where each pair that fit was drawn, so it can be clicked.
 pub fn keys_at(
@@ -628,75 +592,25 @@ pub fn keys_at(
     let end = x + w;
     let mut drawn = Vec::new();
     for (i, (key, label)) in pairs.iter().enumerate() {
-        let sep = if i == 0 {
-            0
-        } else {
-            fmt::width(KEYS_SEP) as u16
-        };
+        let sep = if i == 0 { 0 } else { KEYS_GAP };
         let need = (fmt::width(key) + 1 + fmt::width(label)) as u16;
         if x + sep + need > end {
             break;
         }
-        if i > 0 {
-            x = text(buf, x, y, KEYS_SEP, sep, th.faint);
-        }
+        x += sep;
         drawn.push(Rect::new(x, y, need, 1));
-        x = text(buf, x, y, key, need, Style::new());
+        x = text(
+            buf,
+            x,
+            y,
+            key,
+            need,
+            Style::new().add_modifier(Modifier::BOLD),
+        );
         x = text(buf, x + 1, y, label, need, th.dim);
     }
     drawn
 }
-
-const HELP: &[(&str, &str)] = &[
-    ("h j k l", "Move"),
-    ("Enter", "Open"),
-    ("gx", "Open in default app"),
-    ("-  Backspace", "Enclosing folder"),
-    ("Ctrl-o  Ctrl-i", "Back, forward"),
-    ("~", "Home"),
-    ("gs", "Pick a place in the sidebar"),
-    ("gg  G", "First, last"),
-    ("Ctrl-d  Ctrl-u", "Half page down, up"),
-    ("PgDn  PgUp", "Page down, up"),
-    ("H  M  L", "Top, middle, bottom"),
-    ("fx  ;  ,", "Jump by letter"),
-    ("/  n  N", "Filter, find again"),
-    ("Ctrl-f", "Find files in the project"),
-    ("Ctrl-g", "Search inside files"),
-    ("F  Ctrl-Shift-f", "Find files in home"),
-    ("5j  3dd", "Repeat with a count"),
-    ("yy  dd  p", "Copy, cut, paste"),
-    ("yj  dG", "Copy, cut to a move"),
-    ("v", "Select a range"),
-    ("m", "Mark"),
-    ("yp  yn", "Copy path, name"),
-    ("r  I  A", "Rename"),
-    ("cw  cc", "Replace name, all"),
-    ("R", "Rename many in your editor"),
-    ("a", "New folder"),
-    ("X", "Extract an archive"),
-    ("D  Delete", "Move to Trash"),
-    ("u  Ctrl-r", "Undo, redo"),
-    ("Space", "Quick Look"),
-    ("gd", "Focus the diff"),
-    ("gD", "Full-screen diff"),
-    ("zi  zl", "Icons, list"),
-    ("zc  zg", "Columns, gallery"),
-    ("zt  zz  zb", "Scroll top, mid, bottom"),
-    ("zh  .", "Hidden files"),
-    ("zv", ".env values"),
-    ("zm", "Mouse"),
-    ("zp  zs", "Preview pane, sidebar"),
-    ("s  S", "Sort by, reverse"),
-    ("O", REVEAL),
-    (":cd", "Go to a folder"),
-    ("Esc", "Clear filter, marks"),
-    ("t", "New tab"),
-    ("gt  gT  3gt", "Next, previous, third tab"),
-    ("q  :q", "Close tab, quit on the last"),
-    ("ZZ  :qa", "Quit"),
-    ("Q", "Quit, shell stays put"),
-];
 
 pub const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in Finder"
@@ -704,69 +618,9 @@ pub const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in file manager"
 };
 
-/// A panel over `area` listing keys and what they do, in two columns when
-/// one does not fit.
+/// A panel over `area` listing keys and what they do, in columns.
 pub fn help(buf: &mut Buffer, area: Rect, rows: &[(&str, &str)], th: &Theme) {
-    const GAP: u16 = 3;
-    let cols: u16 = if area.height >= rows.len() as u16 + 4 {
-        1
-    } else {
-        2
-    };
-    let per_col = rows.len().div_ceil(cols as usize);
-    // Natural widths, shrunk to fit a narrow window. Each column sizes its
-    // keys on its own, so short keys leave more room for their labels.
-    let key_ws: Vec<u16> = rows
-        .chunks(per_col)
-        .map(|keys| keys.iter().map(|(k, _)| fmt::width(k)).max().unwrap_or(0) as u16 + 2)
-        .collect();
-    let natural = rows
-        .chunks(per_col)
-        .zip(&key_ws)
-        .map(|(keys, key_w)| {
-            key_w + keys.iter().map(|(_, w)| fmt::width(w)).max().unwrap_or(0) as u16
-        })
-        .max()
-        .unwrap_or(0);
-    let room = area.width.saturating_sub(6 + GAP * (cols - 1)) / cols;
-    let col_w = natural.min(room);
-    let w = col_w * cols + GAP * (cols - 1) + 4;
-    let h = (per_col as u16 + 4).min(area.height - 2);
-    let rect = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
-    // A blank margin keeps the labels underneath off the border.
-    Clear.render(rect.outer(Margin::new(2, 1)).intersection(area), buf);
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(th.faint)
-        .title(" keys ")
-        .title_style(th.dim)
-        .render(rect, buf);
-    let inner = Rect::new(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 3);
-    for (i, (key, what)) in rows.iter().enumerate() {
-        let (c, r) = (i / per_col, i % per_col);
-        let key_w = key_ws[c].min(col_w / 2);
-        let x = inner.x + c as u16 * (col_w + GAP);
-        let y = inner.y + r as u16;
-        if y >= inner.bottom() {
-            continue;
-        }
-        let key = fmt::ellipsize_end(key, key_w.saturating_sub(1) as usize);
-        let what = fmt::ellipsize_end(what, (col_w - key_w) as usize);
-        text(
-            buf,
-            x,
-            y,
-            &key,
-            key_w,
-            Style::new().add_modifier(Modifier::BOLD),
-        );
-        text(buf, x + key_w, y, &what, col_w - key_w, th.dim);
-    }
+    hints::panel(buf, area, &[("", rows)], 0, th);
 }
 
 // Helpers shared by the views.

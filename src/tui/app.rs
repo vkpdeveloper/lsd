@@ -135,6 +135,8 @@ pub enum Align {
 pub struct Status {
     pub text: String,
     pub error: bool,
+    /// It reports something `u` undoes, so the footer offers that.
+    pub undo: bool,
 }
 
 pub struct Clip {
@@ -234,6 +236,8 @@ pub struct App {
     pub want_dirs: Vec<PathBuf>,
     pub error: Option<String>,
     pub status: Option<Status>,
+    /// Lines of the `?` list scrolled off the top.
+    pub help_top: usize,
     pub preview: bool,
     /// The file whose text preview the wheel scrolled, and how many lines.
     text_top: (PathBuf, usize),
@@ -324,6 +328,7 @@ impl App {
             want_dirs: Vec::new(),
             error: None,
             status: None,
+            help_top: 0,
             preview: true,
             text_top: (PathBuf::new(), 0),
             mouse: true,
@@ -397,6 +402,7 @@ impl App {
         self.status = Some(Status {
             text: text.into(),
             error: false,
+            undo: false,
         });
     }
 
@@ -404,6 +410,16 @@ impl App {
         self.status = Some(Status {
             text: text.into(),
             error: true,
+            undo: false,
+        });
+    }
+
+    /// Says what was just done, which the last step in the journal undoes.
+    pub fn did(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            error: false,
+            undo: true,
         });
     }
 
@@ -1200,6 +1216,7 @@ impl App {
         self.status = Some(Status {
             text: done.text,
             error: done.error,
+            undo: matches!(done.journal, Some(Note::Did(_))),
         });
         if done.select.is_some() {
             self.pending = done.select;
@@ -1347,7 +1364,8 @@ impl App {
                     ),
                     action: Action::Move(vec![(new.clone(), r.path.clone())]),
                 });
-                self.upsert(Some(&r.path), &new)
+                self.upsert(Some(&r.path), &new);
+                self.did(format!("Renamed to “{name}”"));
             }
             Err(err) => self.fail(format!("Could not rename: {}", fsops::describe(&err))),
         }

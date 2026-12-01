@@ -9,6 +9,7 @@ mod db;
 mod extract;
 mod find;
 mod git;
+mod hints;
 mod input;
 mod menu;
 mod pics;
@@ -276,6 +277,10 @@ impl Tui {
                 Some(at) => wait.min(at.saturating_duration_since(now)),
                 None => wait,
             };
+            let wait = match self.app.keys.due() {
+                Some(at) => wait.min(at.saturating_duration_since(now)),
+                None => wait,
+            };
             let wait = if self.pics.uploading() {
                 Duration::ZERO
             } else {
@@ -308,6 +313,11 @@ impl Tui {
             }
             if self.app.defer.is_some_and(|until| until <= now) {
                 self.app.defer = None;
+            }
+            // Opening it ends the wait, so the loop doesn't spin.
+            if self.app.keys.due().is_some_and(|at| at <= now) {
+                self.app.keys.open = true;
+                dirty = true;
             }
             if dirty && self.app.defer.is_none() {
                 self.draw(terminal)?;

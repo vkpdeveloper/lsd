@@ -39,11 +39,35 @@ pub struct Pending {
     op: Option<(char, usize)>,
     /// The first key of a pair: g, z, Z, c, f or F.
     prefix: Option<char>,
+    /// When its first key was typed.
+    since: Option<Instant>,
+    /// The which-key panel, listing what can follow, is open.
+    pub open: bool,
 }
+
+/// How long a half-typed command waits before the which-key panel opens, so
+/// typing `gg` at speed shows nothing.
+const WHICH_KEY_DELAY: Duration = Duration::from_millis(200);
 
 impl Pending {
     fn is_empty(&self) -> bool {
         self.count == 0 && self.op.is_none() && self.prefix.is_none()
+    }
+
+    /// When the which-key panel should open, while it is still closed.
+    pub fn due(&self) -> Option<Instant> {
+        let since = self.since.filter(|_| !self.open)?;
+        Some(since + WHICH_KEY_DELAY)
+    }
+
+    /// The first key of a pair, waiting for its second.
+    pub fn prefix(&self) -> Option<char> {
+        self.prefix
+    }
+
+    /// The operator (`y` or `d`) waiting for a motion.
+    pub fn op(&self) -> Option<char> {
+        self.op.map(|(op, _)| op)
     }
 
     /// Both counts multiplied, as in vim: `2d3j` acts on six moves.
@@ -182,7 +206,7 @@ fn key(app: &mut App, k: KeyEvent) {
                 app.mode = Mode::Normal;
             }
         }
-        Mode::Help => app.mode = Mode::Normal,
+        Mode::Help => help(app, k),
         Mode::QuickLook => quick_look(app, k),
         Mode::Diff { .. } => git::key(app, k),
         Mode::Sidebar(_) => sidebar(app, k),
@@ -206,6 +230,30 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Extract(_) => extract::key(app, k),
         Mode::Find => find::key(app, k),
     }
+    // The which-key panel waits from the first key of a command.
+    if !app.keys.is_empty() && app.keys.since.is_none() {
+        app.keys.since = Some(Instant::now());
+    }
+}
+
+/// Keys in the `?` list: moves scroll it, anything else closes it.
+fn help(app: &mut App, k: KeyEvent) {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let by: isize = match k.code {
+        KeyCode::Char('j') | KeyCode::Down => 1,
+        KeyCode::Char('k') | KeyCode::Up => -1,
+        KeyCode::Char('d') if ctrl => 10,
+        KeyCode::Char('u') if ctrl => -10,
+        KeyCode::PageDown => 20,
+        KeyCode::PageUp => -20,
+        _ => {
+            app.mode = Mode::Normal;
+            app.help_top = 0;
+            return;
+        }
+    };
+    // Drawing holds it to the end of the list.
+    app.help_top = app.help_top.saturating_add_signed(by);
 }
 
 /// Normal and visual mode.
@@ -852,6 +900,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
             match app.mode {
                 Mode::Help | Mode::Confirm(_) | Mode::Extract(_) => {
                     app.mode = Mode::Normal;
+                    app.help_top = 0;
                     return true;
                 }
                 // A right click elsewhere opens a new menu there.
@@ -899,10 +948,14 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = m.kind == MouseEventKind::ScrollUp;
-            // Nothing behind a prompt, a menu or the help moves.
+            if matches!(app.mode, Mode::Help) {
+                app.help_top = app.help_top.saturating_add_signed(if up { -3 } else { 3 });
+                return true;
+            }
+            // Nothing behind a prompt or a menu moves.
             if matches!(
                 app.mode,
-                Mode::Help | Mode::Confirm(_) | Mode::Rename(_) | Mode::Menu(_) | Mode::Extract(_)
+                Mode::Confirm(_) | Mode::Rename(_) | Mode::Menu(_) | Mode::Extract(_)
             ) {
                 return false;
             }

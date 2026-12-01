@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, RenameAt};
+use super::hints;
 use super::tabs;
 use super::theme::Theme;
 use super::ui::{self, fill, text};
@@ -220,6 +221,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let y = menu.at.y.min(area.bottom().saturating_sub(h)).max(area.y);
     let rect = Rect::new(x, y, w, h);
     let sel = menu.sel;
+    hints::backdrop(buf, area, th);
     Clear.render(rect, buf);
     fill(buf, rect, th.chrome);
     Block::bordered()

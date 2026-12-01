@@ -37,6 +37,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Handoff, Hit, Mode};
+use super::hints;
 use super::ui::{self, Ctx, centered, edit_line, fill, text, text_right};
 use super::views;
 use super::work::Msg;
@@ -570,6 +571,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         w,
         h,
     );
+    hints::backdrop(buf, area, th);
     Clear.render(frame, buf);
     Block::bordered()
         .border_type(BorderType::Rounded)

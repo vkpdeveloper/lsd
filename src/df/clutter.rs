@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 use rayon::prelude::*;
 
 mod apps;
+mod dev;
 mod leftovers;
 mod personal;
 mod sites;
@@ -759,7 +760,7 @@ const CACHES: &[Spec] = &[
     spec(
         "Hugging Face models",
         "Models you downloaded.",
-        &[".cache/huggingface"],
+        &[".cache/huggingface/hub"],
         Pick::Off,
     ),
     spec(
@@ -798,10 +799,15 @@ struct OpenApp {
 
 /// The app that must be closed for the item named `item` to clear.
 fn open_app(item: &str) -> Option<&'static OpenApp> {
-    [OPEN_APPS, personal::OPEN_APPS, sites::OPEN_APPS]
-        .into_iter()
-        .flatten()
-        .find(|a| a.items.contains(&item))
+    [
+        OPEN_APPS,
+        dev::OPEN_APPS,
+        personal::OPEN_APPS,
+        sites::OPEN_APPS,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|a| a.items.contains(&item))
 }
 
 const OPEN_APPS: &[OpenApp] = &[
@@ -1370,12 +1376,9 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         .collect();
     found.push(Found {
         name: "iOS simulators".into(),
-        detail: format!(
-            "{}. Running ones are kept.",
-            count(devices.len(), "device", "devices")
-        ),
+        detail: "Whole devices, with their apps and data. Running ones are kept.".into(),
         category: Category::Developer,
-        pick: Pick::On,
+        pick: Pick::Off,
         bytes: devices.iter().map(|(_, b)| b).sum(),
         how: How::Simulators(devices),
     });
@@ -1434,6 +1437,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
 
     found.extend(docker());
     found.extend(apps::find(home, &roots));
+    found.extend(dev::find(home, &roots));
     found.extend(personal::find(home, &roots));
     found.extend(sites::find(home, &roots));
     found.extend(leftovers::find(home, &roots));
@@ -2383,15 +2387,18 @@ pub(crate) fn run_for(command: &mut Command, limit: Duration) -> Option<String> 
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    // Read while it runs: output bigger than the pipe holds would stall it.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut out)
+            .ok()
+            .map(|_| out)
+    });
     let start = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().ok()? {
-            if !status.success() {
-                return None;
-            }
-            let mut out = String::new();
-            std::io::Read::read_to_string(child.stdout.as_mut()?, &mut out).ok()?;
-            return Some(out);
+            return reader.join().ok()?.filter(|_| status.success());
         }
         if start.elapsed() > limit {
             let _ = child.kill();
@@ -2533,6 +2540,16 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_output_does_not_stall_a_command() {
+        // More than a pipe holds, which stalled the command until the limit.
+        let out = run_for(
+            Command::new("/bin/sh").args(["-c", "yes | head -c 300000"]),
+            Duration::from_secs(5),
+        );
+        assert_eq!(out.map(|o| o.len()), Some(300_000));
+    }
 
     #[test]
     fn stale_emulator_locks_are_not_running() {

@@ -371,7 +371,7 @@ pub fn look(status: Option<&Status>, path: &Path) -> Look {
     }
 }
 
-/// The branch for the path bar: "main ↑2 ↓1", or the short commit when
+/// The branch for the top bar: "main ↑2 ↓1", or the short commit when
 /// detached.
 pub fn branch(status: &Status) -> Option<String> {
     let mut s = status.branch.label()?;

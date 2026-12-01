@@ -239,7 +239,7 @@ they stay as fast as `ls`.
 ## Git
 
 Inside a git repository, the browser marks what changed and shows the
-branch in the bottom bar, or the short commit when HEAD is detached, with
+branch in the top bar, or the short commit when HEAD is detached, with
 `↑` and `↓` for commits ahead of and behind its upstream.
 
 | Mark | |

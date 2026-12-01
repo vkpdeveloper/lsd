@@ -2,26 +2,110 @@
 //! Look. Only visible rows are drawn, and thumbnails are requested for those
 //! plus about a page ahead.
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
-use super::app::{self, App, Hit, Mode};
+use super::app::{self, App, Clip, Hit, Mode};
 use super::db;
 use super::git;
 use super::theme::Theme;
 use super::ui::{
     Ctx, centered, fill, glyph, glyph_in, keys_at, keys_width, rename_field, text, text_right,
-    vline,
 };
 use super::work::{Listing, Lookup, PRIO_PREVIEW, PRIO_VISIBLE};
 use crate::doc::Line;
 use crate::entry::{Entry, SortKey};
 use crate::fmt;
-use crate::meta;
+use crate::git::{Change, Status};
+use crate::glyph::{self, Class, Icons};
+use crate::meta::{self, Info};
 use crate::thumb::{self, Mode as ThumbMode, Thumb};
+
+const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
+
+/// Columns before an item's icon: the selection's edge, then the item's dot.
+const GUTTER: u16 = 2;
+
+/// The dot before an item: the accent when marked, green when copied, red
+/// when cut. Marks win, as they are what the next command acts on.
+struct Dots<'a> {
+    marks: &'a HashSet<PathBuf>,
+    clip: HashSet<&'a Path>,
+    cut: bool,
+    accent: Style,
+}
+
+impl<'a> Dots<'a> {
+    fn new(marks: &'a HashSet<PathBuf>, clip: Option<&'a Clip>, th: &Theme) -> Dots<'a> {
+        Dots {
+            marks,
+            clip: clip
+                .iter()
+                .flat_map(|c| &c.paths)
+                .map(PathBuf::as_path)
+                .collect(),
+            cut: clip.is_some_and(|c| c.cut),
+            accent: th.accent,
+        }
+    }
+
+    fn get(&self, path: &Path) -> Option<Style> {
+        if self.marks.contains(path) {
+            Some(self.accent)
+        } else if self.clip.contains(path) {
+            Some(Style::new().fg(if self.cut { Color::Red } else { Color::Green }))
+        } else {
+            None
+        }
+    }
+}
+
+/// The gutter at `x`: the selection's accent edge, then the item's dot.
+fn gutter(buf: &mut Buffer, x: u16, y: u16, selected: bool, dot: Option<Style>, th: &Theme) {
+    // A plain theme's selection is reversed text, which an edge would notch.
+    if let (true, Some(bg)) = (selected, th.sel.bg) {
+        text(buf, x, y, "▌", 1, th.accent.bg(bg));
+    }
+    if let Some(dot) = dot {
+        text(buf, x + 1, y, "●", 1, dot);
+    }
+}
+
+/// A Nerd Font glyph's color, so folders, code and pictures stand apart at a
+/// glance. Emoji bring colors of their own.
+fn icon_style(e: &Entry, icons: Icons, th: &Theme) -> Style {
+    if icons != Icons::Nerd {
+        return Style::new();
+    }
+    let color = match glyph::class(e) {
+        Class::Folder => return th.accent,
+        Class::Code => Color::Yellow,
+        Class::Image => Color::Green,
+        Class::Text | Class::Pdf => Color::Cyan,
+        _ if matches!(e.ext().as_str(), "db" | "sqlite" | "sqlite3" | "db3") => Color::Magenta,
+        _ => return Style::new(),
+    };
+    Style::new().fg(color)
+}
+
+/// What an empty listing says: still loading, nothing matches the filter, or
+/// nothing there. Calm and centered, the same in every view.
+pub fn empty(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
+    let msg = if app.is_loading() {
+        "Loading"
+    } else if !app.filter.is_empty() {
+        "No matches"
+    } else {
+        "Empty folder"
+    };
+    centered(buf, area, msg, th.faint);
+}
 
 /// Icon grid geometry: columns spread across the width like Finder's.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +160,7 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let first = app.scroll * g.cols;
     let end = (first + g.cols * g.rows).min(n);
     let mut field = None;
+    let dots = Dots::new(&app.marks, app.clip.as_ref(), cx.th);
     for i in first..end {
         let e = &list.entries[app.visible[i]];
         let (row, col) = ((i - first) / g.cols, (i - first) % g.cols);
@@ -86,15 +171,12 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             tile_h,
         );
         let selected = i == app.sel;
-        let marked = app.marks.contains(&e.path);
         let th = cx.th;
 
         let icon = Rect::new(tile.x + (tile.width - box_w) / 2, tile.y, box_w, box_h);
         tile_icon(buf, cx, icon, e, selected, px);
         let look = git::look(cx.git.as_deref(), &e.path);
-        if let Some((badge, style)) = look.badge {
-            text(buf, icon.right() + 1, icon.bottom() - 1, badge, 1, style);
-        }
+        tile_marks(buf, icon, dots.get(&e.path), look.badge);
 
         let label_w = tile.width - 2;
         let y = tile.y + box_h;
@@ -118,9 +200,7 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 let y = y + k as u16;
                 let style = if selected {
                     fill(buf, Rect::new(x - 1, y, w + 2, 1), th.sel);
-                    th.sel
-                } else if marked {
-                    th.accent
+                    th.sel.patch(BOLD)
                 } else if look.dim {
                     th.dim
                 } else {
@@ -187,7 +267,22 @@ fn tile_icon(buf: &mut Buffer, cx: &mut Ctx, icon: Rect, e: &Entry, selected: bo
     match thumb {
         Lookup::Ready(t) if cx.pics.draw(buf, cx.load, shape, &t, bg) => {}
         Lookup::Pending => {}
-        _ => glyph_in(buf, shape, e, cx.icons),
+        _ => {
+            glyph_in(buf, shape, e, cx.icons);
+            fill(buf, shape, icon_style(e, cx.icons, cx.th));
+        }
+    }
+}
+
+/// A tile's dot before its picture and git badge after it, on the
+/// picture's bottom row.
+fn tile_marks(buf: &mut Buffer, icon: Rect, dot: Option<Style>, badge: Option<(&str, Style)>) {
+    let y = icon.bottom() - 1;
+    if let Some(dot) = dot {
+        text(buf, icon.x.saturating_sub(2), y, "●", 1, dot);
+    }
+    if let Some((badge, style)) = badge {
+        text(buf, icon.right() + 1, y, badge, 1, style);
     }
 }
 
@@ -233,9 +328,10 @@ pub fn list_cols(width: u16) -> ListCols {
 
 pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
-    // Mark, icon, gap, then the columns, with one column of padding on the right.
-    let x0 = area.x + 5;
-    let cols = list_cols(area.width.saturating_sub(6));
+    // Gutter, a space, icon, a space, then the columns, with one column of
+    // padding on the right.
+    let x0 = area.x + GUTTER + 4;
+    let cols = list_cols(area.width.saturating_sub(GUTTER + 5));
     let date_x = x0 + cols.name + GAP;
     let size_x = date_x + if cols.date > 0 { cols.date + GAP } else { 0 };
     let kind_x = size_x + if cols.size > 0 { cols.size + GAP } else { 0 };
@@ -262,9 +358,9 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
         let s = format!("{label}{}", arrow(key));
         if right {
-            text_right(buf, x + w, y, &s, th.dim);
+            text_right(buf, x + w, y, &s, th.faint);
         } else {
-            text(buf, x, y, &s, w, th.dim);
+            text(buf, x, y, &s, w, th.faint);
         }
         app.hits.push((Rect::new(x, y, w, 1), Hit::Sort(key)));
     }
@@ -287,41 +383,26 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let list = app.list.clone();
     let images = cx.pics.images();
     let px = cx.pics.px((2, 1));
-    for r in 0..page {
+    let dots = Dots::new(&app.marks, app.clip.as_ref(), th);
+    for r in 0..page.min(n.saturating_sub(app.scroll)) {
         let i = app.scroll + r;
         let row = Rect::new(area.x, body.y + r as u16, area.width, 1);
-        if i % 2 == 1 {
-            fill(buf, row, th.stripe);
-        }
-        if i >= n {
-            continue;
-        }
         let e = &list.entries[app.visible[i]];
         let selected = i == app.sel;
-        if selected {
-            fill(buf, row, th.sel);
-        }
-        let base = if selected { th.sel } else { Style::new() };
-        let dim = if selected { th.sel } else { th.dim };
-        let y = row.y;
-        if app.marks.contains(&e.path) {
-            text(
-                buf,
-                area.x + 1,
-                y,
-                "●",
-                1,
-                if selected { th.sel } else { th.accent },
-            );
-        }
-        let bg = Theme::bg_of(if selected {
+        // Stripes end with the items, so the space below stays plain.
+        let surface = if selected {
             th.sel
         } else if i % 2 == 1 {
             th.stripe
         } else {
             Style::new()
-        });
-        small_icon(buf, cx, area.x + 2, y, e, bg, PRIO_VISIBLE);
+        };
+        fill(buf, row, surface);
+        let dim = if selected { th.sel } else { th.dim };
+        let y = row.y;
+        gutter(buf, area.x, y, selected, dots.get(&e.path), th);
+        let bg = Theme::bg_of(surface);
+        small_icon(buf, cx, area.x + GUTTER + 1, y, e, bg, PRIO_VISIBLE);
 
         match &app.mode {
             Mode::Rename(rn) if rn.path == e.path => {
@@ -329,13 +410,20 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             }
             _ => {
                 let look = git::look(cx.git.as_deref(), &e.path);
-                let room = cols.name - if look.badge.is_some() { 2 } else { 0 };
+                let room = cols
+                    .name
+                    .saturating_sub(if look.badge.is_some() { 2 } else { 0 });
                 let name = fmt::ellipsize_middle(&e.name, room as usize);
-                let style = if look.dim && !selected { th.dim } else { base };
-                text(buf, x0, y, &name, room, style);
+                let style = if selected {
+                    th.sel.patch(BOLD)
+                } else if look.dim {
+                    th.dim
+                } else {
+                    Style::new()
+                };
+                let end = text(buf, x0, y, &name, room, style);
                 if let Some((badge, style)) = look.badge {
-                    let style = if selected { th.sel } else { style };
-                    text(buf, x0 + cols.name - 1, y, badge, 1, style);
+                    text(buf, end + 1, y, badge, 1, style);
                 }
             }
         }
@@ -381,12 +469,15 @@ fn small_icon(buf: &mut Buffer, cx: &mut Ctx, x: u16, y: u16, e: &Entry, bg: Col
             Lookup::Failed => {}
         }
     }
-    text(buf, x, y, glyph(e, cx.icons), 2, Style::new());
+    let style = icon_style(e, cx.icons, cx.th);
+    text(buf, x, y, glyph(e, cx.icons), 2, style);
 }
 
 /// Miller columns: the enclosing folder, this folder, then the selected
-/// folder's contents or the selected file's preview.
+/// folder's contents or the selected file's preview. Space, not lines,
+/// sets them apart.
 pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
+    const SPACE: u16 = 2;
     let th = cx.th;
     let parent = app.arc.up(&app.cwd);
     let show_parent = area.width >= 70 && parent.is_some();
@@ -398,25 +489,24 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let cw = (area.width * 3 / 10).clamp(22, 44).min(area.width - pw);
     let parent_rect = Rect { width: pw, ..area };
     let cur = Rect {
-        x: area.x + pw + u16::from(show_parent),
+        x: area.x + pw + if show_parent { SPACE } else { 0 },
         width: cw,
         ..area
     };
     let child = Rect {
-        x: cur.right() + 1,
-        width: area.right().saturating_sub(cur.right() + 1),
+        x: cur.right() + SPACE,
+        width: area.right().saturating_sub(cur.right() + SPACE),
         ..area
     };
 
-    if let (true, Some((parent, name))) = (show_parent, &parent) {
-        if let Some(list) = app.dir(parent) {
-            let name = Some(name.as_str());
-            column(buf, cx, parent_rect, &list, app.hidden, name, &mut app.hits);
-        }
-        vline(buf, parent_rect.right(), area, th.faint);
+    if let (true, Some((parent, name))) = (show_parent, &parent)
+        && let Some(list) = app.dir(parent)
+    {
+        let name = Some(name.as_str());
+        column(buf, cx, parent_rect, &list, app.hidden, name, &mut app.hits);
     }
 
-    // This folder.
+    // This folder, with a gutter for the selection's edge and the dots.
     let page = cur.height as usize;
     let n = app.visible.len();
     app.page = page;
@@ -427,31 +517,43 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     };
     app.follow = false;
     let list = app.list.clone();
+    let dots = Dots::new(&app.marks, app.clip.as_ref(), th);
     for r in 0..page.min(n.saturating_sub(app.scroll)) {
         let i = app.scroll + r;
         let e = &list.entries[app.visible[i]];
         let row = Rect::new(cur.x, cur.y + r as u16, cur.width, 1);
-        let style = if i == app.sel { th.sel } else { Style::new() };
-        match &app.mode {
-            Mode::Rename(rn) if rn.path == e.path => {
-                column_row(buf, cx, row, e, style, app.marks.contains(&e.path));
-                rename_field(buf, Rect::new(row.x + 3, row.y, row.width - 3, 1), rn, th);
-            }
-            _ => column_row(buf, cx, row, e, style, app.marks.contains(&e.path)),
+        let selected = i == app.sel;
+        let style = if selected { th.sel } else { Style::new() };
+        fill(buf, row, style);
+        gutter(buf, row.x, row.y, selected, dots.get(&e.path), th);
+        let item = Rect {
+            x: row.x + GUTTER,
+            width: row.width.saturating_sub(GUTTER),
+            ..row
+        };
+        column_row(buf, cx, item, e, style);
+        if let Mode::Rename(rn) = &app.mode
+            && rn.path == e.path
+        {
+            let field = Rect::new(item.x + 3, row.y, item.width.saturating_sub(3), 1);
+            rename_field(buf, field, rn, th);
         }
         app.hits.push((row, Hit::Item(i)));
     }
     if n == 0 {
-        let msg = if app.is_loading() {
-            "Loading"
-        } else {
-            "Empty folder"
-        };
-        centered(buf, cur, msg, th.faint);
+        empty(buf, cur, app, th);
     }
-    vline(buf, cur.right(), area, th.faint);
 
-    // The selection.
+    // The marked items, else the selection.
+    let inner = Rect {
+        x: child.x + 1,
+        y: child.y,
+        width: child.width.saturating_sub(2),
+        height: child.height.saturating_sub(1),
+    };
+    if summarize_marks(buf, inner, app, cx) {
+        return;
+    }
     let Some(e) = app.current().cloned() else {
         return;
     };
@@ -469,12 +571,6 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             centered(buf, child, "Empty folder", th.faint);
         }
     } else {
-        let inner = Rect {
-            x: child.x + 2,
-            y: child.y + 1,
-            width: child.width.saturating_sub(4),
-            height: child.height.saturating_sub(1),
-        };
         preview(buf, child, inner, app, &e, cx);
     }
 }
@@ -513,44 +609,38 @@ fn column(
         } else {
             Style::new()
         };
-        column_row(buf, cx, row, e, s, false);
+        column_row(buf, cx, row, e, s);
         hits.push((row, Hit::Reveal(e.path.clone())));
     }
     rows().next().is_some()
 }
 
-fn column_row(buf: &mut Buffer, cx: &mut Ctx, row: Rect, e: &Entry, style: Style, marked: bool) {
+/// An item in a column: icon, name, its git badge right after the name, and
+/// an arrow at the end when it is a folder. A highlighted name is bold.
+fn column_row(buf: &mut Buffer, cx: &mut Ctx, row: Rect, e: &Entry, style: Style) {
     let th = cx.th;
     fill(buf, row, style);
     let bg = Theme::bg_of(style);
     small_icon(buf, cx, row.x + 1, row.y, e, bg, PRIO_VISIBLE);
     let folder = e.is_dir && !e.name.ends_with(".app");
     let look = git::look(cx.git.as_deref(), &e.path);
-    // A folder's mark sits before its arrow.
-    let badge_w = if look.badge.is_some() && folder { 2 } else { 0 };
+    let highlighted = style != Style::new();
+    let badge_w = if look.badge.is_some() { 2 } else { 0 };
     let name_w = row.width.saturating_sub(7 + badge_w);
     let name = fmt::ellipsize_middle(&e.name, name_w as usize);
-    let name_style = if style != Style::new() {
-        style
-    } else if marked {
-        th.accent
+    let name_style = if highlighted {
+        style.patch(BOLD)
     } else if look.dim {
         th.dim
     } else {
         Style::new()
     };
-    text(buf, row.x + 4, row.y, &name, name_w, name_style);
+    let end = text(buf, row.x + 4, row.y, &name, name_w, name_style);
     if let Some((badge, badge_style)) = look.badge {
-        let s = if style != Style::new() {
-            style
-        } else {
-            badge_style
-        };
-        let x = row.right().saturating_sub(2 + badge_w);
-        text(buf, x, row.y, badge, 1, s);
+        text(buf, end + 1, row.y, badge, 1, badge_style);
     }
     if folder {
-        let arrow = if style != Style::new() { style } else { th.dim };
+        let arrow = if highlighted { style } else { th.dim };
         text(buf, row.right().saturating_sub(2), row.y, "›", 1, arrow);
     }
 }
@@ -602,14 +692,7 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             _ => {
                 let name = fmt::ellipsize_middle(&e.name, area.width as usize - 4);
                 let w = fmt::width(&name) as u16;
-                text(
-                    buf,
-                    area.x + (area.width - w) / 2,
-                    y,
-                    &name,
-                    w,
-                    Style::new().add_modifier(Modifier::BOLD),
-                );
+                text(buf, area.x + (area.width - w) / 2, y, &name, w, BOLD);
             }
         }
     }
@@ -625,21 +708,20 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let x0 = area.x + area.width.saturating_sub(used) / 2;
     let px = cx.pics.px((box_w, box_h));
     let list = app.list.clone();
+    let dots = Dots::new(&app.marks, app.clip.as_ref(), th);
     for (k, i) in (first..(first + count).min(n)).enumerate() {
         let e = &list.entries[app.visible[i]];
         let tile = Rect::new(x0 + k as u16 * tile_w, strip.y, tile_w, strip_h);
         let icon = Rect::new(tile.x + (tile_w - box_w) / 2, tile.y, box_w, box_h);
         tile_icon(buf, cx, icon, e, i == app.sel, px);
         let look = git::look(cx.git.as_deref(), &e.path);
-        if let Some((badge, style)) = look.badge {
-            text(buf, icon.right() + 1, icon.bottom() - 1, badge, 1, style);
-        }
+        tile_marks(buf, icon, dots.get(&e.path), look.badge);
         let label = fmt::ellipsize_middle(&e.name, tile_w as usize - 2);
         let w = fmt::width(&label) as u16;
         let x = tile.x + (tile_w - w) / 2;
         let y = icon.bottom();
         let style = if i == app.sel {
-            th.sel
+            th.sel.patch(BOLD)
         } else if look.dim {
             th.faint
         } else {
@@ -650,19 +732,165 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
 }
 
-/// The preview pane beside Icons and List.
+/// The preview pane beside Icons and List: the selected item, or a summary
+/// once items are marked. Space, not a line, sets it apart from the files.
 pub fn pane(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
-    vline(buf, area.x, area, cx.th.faint);
+    let inner = Rect {
+        x: area.x + 3,
+        y: area.y,
+        width: area.width.saturating_sub(4),
+        height: area.height.saturating_sub(1),
+    };
+    if summarize_marks(buf, inner, app, cx) {
+        return;
+    }
     let Some(e) = app.current().cloned() else {
         return;
     };
-    let inner = Rect {
-        x: area.x + 3,
-        y: area.y + 1,
-        width: area.width.saturating_sub(5),
-        height: area.height.saturating_sub(1),
-    };
     preview(buf, area, inner, app, &e, cx);
+}
+
+/// The summary of the marked items still shown, which is what commands act
+/// on. False when none are, and the selection's preview belongs there.
+fn summarize_marks(buf: &mut Buffer, area: Rect, app: &App, cx: &mut Ctx) -> bool {
+    let picked: Vec<&Entry> = app
+        .visible
+        .iter()
+        .map(|&i| &app.list.entries[i])
+        .filter(|e| app.marks.contains(&e.path))
+        .collect();
+    if picked.is_empty() {
+        return false;
+    }
+    let tally = Tally::of(&picked, |e| app.sizes.get(e).map(|t| t.bytes));
+    summary(buf, area, &picked, &tally, cx);
+    true
+}
+
+/// What the summary of marked items counts.
+#[derive(Debug, PartialEq, Eq)]
+struct Tally {
+    folders: usize,
+    files: usize,
+    /// None until every folder among them has been measured.
+    bytes: Option<u64>,
+}
+
+impl Tally {
+    /// `folder_bytes` is a folder's measured size, when it has one.
+    fn of(items: &[&Entry], folder_bytes: impl Fn(&Entry) -> Option<u64>) -> Tally {
+        let folders = items.iter().filter(|e| e.is_dir).count();
+        let bytes = items
+            .iter()
+            .map(|e| {
+                if e.is_dir {
+                    folder_bytes(e)
+                } else {
+                    Some(e.size)
+                }
+            })
+            .sum();
+        Tally {
+            folders,
+            files: items.len() - folders,
+            bytes,
+        }
+    }
+
+    /// "1 folder, 2 files", and the size once it is known.
+    fn describe(&self) -> (String, Option<String>) {
+        let count = |n: usize, one: &str, many: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {many}"),
+        };
+        let mut parts = Vec::new();
+        if self.folders > 0 {
+            parts.push(count(self.folders, "folder", "folders"));
+        }
+        if self.files > 0 {
+            parts.push(count(self.files, "file", "files"));
+        }
+        (parts.join(", "), self.bytes.map(fmt::size))
+    }
+}
+
+/// What can be done with every marked item at once, as the keys do it.
+const SUMMARY_NOTE: [&str; 2] = ["Copy, cut or trash all.", "R renames in your editor."];
+
+/// Marked items in the pane: how many, what they add up to, their names, and
+/// what can be done with them all.
+fn summary(buf: &mut Buffer, area: Rect, picked: &[&Entry], tally: &Tally, cx: &mut Ctx) {
+    let th = cx.th;
+    if area.width < 8 || area.height < 4 {
+        return;
+    }
+    let w = area.width as usize;
+    let mut y = area.y;
+    let title = format!("{} selected", picked.len());
+    text(buf, area.x, y, &title, area.width, BOLD);
+    y += 1;
+    let (counts, size) = tally.describe();
+    let line = match &size {
+        Some(size) => format!("{counts} · {size}"),
+        None => counts.clone(),
+    };
+    // The size takes a line of its own rather than be cut off.
+    let lines = if fmt::width(&line) <= w {
+        vec![line]
+    } else {
+        [Some(counts), size].into_iter().flatten().collect()
+    };
+    for line in lines {
+        text(buf, area.x, y, &line, area.width, th.dim);
+        y += 1;
+    }
+    y += 1;
+
+    let left = area.bottom().saturating_sub(y) as usize;
+    let note: Vec<String> = SUMMARY_NOTE.iter().flat_map(|s| wrap(s, w)).collect();
+    let note_h = note.len() + 1;
+    // The note gives way when it would leave no room for a few names.
+    let (rows, note) = if left >= picked.len().min(3) + note_h {
+        (left - note_h, note)
+    } else {
+        (left, Vec::new())
+    };
+    let shown = if picked.len() <= rows {
+        picked.len()
+    } else {
+        rows.saturating_sub(1)
+    };
+    for e in &picked[..shown] {
+        small_icon(buf, cx, area.x, y, e, Color::Reset, PRIO_PREVIEW);
+        let name = fmt::ellipsize_middle(&e.name, w.saturating_sub(3));
+        text(buf, area.x + 3, y, &name, area.width - 3, Style::new());
+        y += 1;
+    }
+    if shown < picked.len() && rows > 0 {
+        let more = format!("and {} more", picked.len() - shown);
+        text(buf, area.x, y, &more, area.width, th.dim);
+        y += 1;
+    }
+    y += 1;
+    for line in note {
+        text(buf, area.x, y, &line, area.width, th.dim);
+        y += 1;
+    }
+}
+
+/// `s` in lines at most `width` columns wide, broken between words.
+fn wrap(s: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in s.split(' ') {
+        match lines.last_mut() {
+            Some(line) if fmt::width(line) + 1 + fmt::width(word) <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
 }
 
 /// The selected file's diff, else its details, in `inner`. The wheel anywhere
@@ -678,41 +906,26 @@ fn preview(buf: &mut Buffer, area: Rect, inner: Rect, app: &mut App, e: &Entry, 
     app.hits.push((area, hit));
 }
 
-/// Picture, name, "Kind - Size", then Information, like Finder's preview pane.
+/// Rows the content keeps above the facts, counting the space between.
+const CONTENT_MIN: u16 = 4;
+
+/// Like Leaf: icon and name, "Kind · Size", then what the item holds (text,
+/// a web page, a database's tables or a picture), with facts at the bottom.
 fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx) {
     let th = cx.th;
     if area.width < 8 || area.height < 4 {
         return;
     }
-    let brief = if cx.settled { cx.load.db.look(e) } else { None };
-    let pic_h = match brief {
-        // A database lists its tables where a picture would go.
-        Some(_) => area.height * 3 / 5,
-        None => cx.pics.square_rows(area.width).min(area.height * 2 / 5),
-    }
-    .max(3);
-    let pic = Rect {
-        height: pic_h,
-        ..area
+    let mut y = area.y;
+    let name_x = if cx.pics.images() || cx.icons != Icons::None {
+        small_icon(buf, cx, area.x, y, e, Color::Reset, PRIO_PREVIEW);
+        area.x + 3
+    } else {
+        area.x
     };
-    if let Some(brief) = brief {
-        db::draw_brief(buf, pic, brief, th);
-    } else if cx.settled && !page(buf, cx, pic, e, true) && !scrolled_text(buf, pic, app, e, cx) {
-        picture(buf, cx, pic, e, true);
-    }
-
-    let mut y = area.y + pic_h + 1;
-    let bottom = area.bottom();
-    let w = area.width as usize;
-    for line in fmt::label_lines(&e.name, w) {
-        text(
-            buf,
-            area.x,
-            y,
-            &line,
-            area.width,
-            Style::new().add_modifier(Modifier::BOLD),
-        );
+    let name_w = area.right().saturating_sub(name_x);
+    for line in fmt::label_lines(&e.name, name_w as usize) {
+        text(buf, name_x, y, &line, name_w, BOLD);
         y += 1;
     }
     let info = cx.load.info(e);
@@ -720,84 +933,144 @@ fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx)
         .as_ref()
         .map(|i| i.kind.clone())
         .unwrap_or_else(|| meta::kind(e));
-    let total = app.sizes.get(e);
-    let sub = if e.is_dir {
-        match (total, info.as_ref().and_then(|i| i.items)) {
-            (Some(total), _) => format!("{kind} - {}", fmt::size(total.bytes)),
-            (None, Some(n)) => format!("{kind} - {}", items(n)),
-            (None, None) => kind,
-        }
+    let size = if e.is_dir {
+        app.sizes.get(e).map(|total| fmt::size(total.bytes))
     } else {
-        format!("{kind} - {}", fmt::size(e.size))
+        Some(fmt::size(e.size))
     };
-    text(
-        buf,
-        area.x,
-        y,
-        &fmt::ellipsize_end(&sub, w),
-        area.width,
-        th.dim,
-    );
+    // A long kind gives way to the size.
+    let size = size.map(|s| format!(" · {s}")).unwrap_or_default();
+    let kind_w = (area.width as usize).saturating_sub(fmt::width(&size));
+    let sub = format!("{}{size}", fmt::ellipsize_end(&kind, kind_w));
+    text(buf, area.x, y, &sub, area.width, th.dim);
     y += 2;
-    if y >= bottom {
+
+    let facts = facts(e, info.as_deref(), cx.git.as_deref());
+    let (col, mut rows) = fit_facts(&facts, area.width);
+    rows.truncate(area.bottom().saturating_sub(y + CONTENT_MIN) as usize);
+    let top = area.bottom() - rows.len() as u16;
+    for (fy, (fact, value)) in (top..).zip(&rows) {
+        text(buf, area.x, fy, fact.label, col, th.dim);
+        text(buf, area.x + col, fy, value, area.width - col, fact.style);
+    }
+
+    let gap = u16::from(!rows.is_empty());
+    let content = Rect {
+        y,
+        height: top.saturating_sub(y + gap),
+        ..area
+    };
+    if content.is_empty() {
         return;
     }
-    text(
-        buf,
-        area.x,
-        y,
-        "Information",
-        area.width,
-        Style::new().add_modifier(Modifier::BOLD),
-    );
-    y += 1;
+    let brief = if cx.settled { cx.load.db.look(e) } else { None };
+    if let Some(brief) = brief {
+        db::draw_brief(buf, content, brief, th);
+    } else if cx.settled
+        && !page(buf, cx, content, e, true)
+        && !scrolled_text(buf, content, app, e, cx)
+    {
+        picture(buf, cx, content, e, true);
+    }
+}
 
-    let mut rows: Vec<(&str, String)> = Vec::new();
-    if let Some(total) = total {
-        let size = format!("{} for {}", fmt::size(total.bytes), items(total.items));
-        rows.push(("Size", size));
-    }
-    if let Some(t) = e.created {
-        rows.push(("Created", fmt::date(t)));
-    }
-    if let Some(t) = e.modified {
-        rows.push(("Modified", fmt::date(t)));
-    }
-    if let Some(info) = &info {
-        if let Some(t) = info.last_opened {
-            rows.push(("Last opened", fmt::date(t)));
+/// A row of facts at the bottom of the preview.
+struct Fact {
+    label: &'static str,
+    value: String,
+    /// A shorter value, for when `value` does not fit.
+    short: Option<String>,
+    style: Style,
+}
+
+impl Fact {
+    fn new(label: &'static str, value: String) -> Fact {
+        Fact {
+            label,
+            value,
+            short: None,
+            style: Style::new(),
         }
+    }
+
+    /// A date, which keeps only the day when narrow: "26 Nov 2026".
+    fn date(label: &'static str, t: std::time::SystemTime) -> Fact {
+        let value = fmt::date(t);
+        let short = value.rsplit_once(", ").map(|(day, _)| day.to_string());
+        Fact {
+            short,
+            ..Fact::new(label, value)
+        }
+    }
+}
+
+fn facts(e: &Entry, info: Option<&Info>, git: Option<&Status>) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    if let Some(info) = info {
         if let Some((w, h)) = info.dimensions {
-            rows.push(("Dimensions", format!("{w} × {h}")));
+            facts.push(Fact::new("Dimensions", format!("{w} × {h}")));
         }
         if let Some(p) = info.pages {
-            rows.push(("Pages", p.to_string()));
+            facts.push(Fact::new("Pages", p.to_string()));
         }
         if let Some(d) = info.duration {
-            rows.push(("Duration", fmt::duration(d)));
+            facts.push(Fact::new("Duration", fmt::duration(d)));
         }
         if e.is_dir
             && let Some(n) = info.items
         {
-            rows.push(("Items", n.to_string()));
+            facts.push(Fact::new("Items", n.to_string()));
         }
     }
-    for (label, value) in rows {
-        if y >= bottom {
-            break;
-        }
-        let lw = fmt::width(label) as u16;
-        text(buf, area.x, y, label, area.width, th.dim);
-        let room = area.width.saturating_sub(lw + 1) as usize;
-        text_right(
-            buf,
-            area.right(),
-            y,
-            &fmt::ellipsize_end(&value, room),
-            Style::new(),
-        );
-        y += 1;
+    if let Some(t) = e.modified {
+        facts.push(Fact::date("Modified", t));
     }
+    if let Some(t) = e.created {
+        facts.push(Fact::date("Created", t));
+    }
+    if let Some(t) = info.and_then(|i| i.last_opened) {
+        facts.push(Fact::date("Opened", t));
+    }
+    if let Some(change) = git.and_then(|s| s.change(&e.path)) {
+        let word = match change {
+            Change::Modified => "changed",
+            Change::Added | Change::Untracked => "new",
+            Change::Deleted => "deleted",
+            Change::Renamed => "renamed",
+            Change::Conflicted => "conflict",
+            Change::Ignored => "ignored",
+        };
+        // In the color of the item's badge.
+        let style = git::look(git, &e.path)
+            .badge
+            .map_or(Style::new(), |(_, style)| style);
+        facts.push(Fact {
+            style,
+            ..Fact::new("Git", word.into())
+        });
+    }
+    facts
+}
+
+/// The facts that fit `width` whole, each with the value it shows, and the
+/// column the values line up at. A value is never cut: its short form takes
+/// its place, else the row is left out.
+fn fit_facts(facts: &[Fact], width: u16) -> (u16, Vec<(&Fact, &str)>) {
+    let col = |labels: &mut dyn Iterator<Item = &str>| {
+        labels.map(fmt::width).max().unwrap_or(0) as u16 + 2
+    };
+    let room = width.saturating_sub(col(&mut facts.iter().map(|f| f.label))) as usize;
+    let rows: Vec<(&Fact, &str)> = facts
+        .iter()
+        .filter_map(|f| {
+            let value = std::iter::once(&f.value)
+                .chain(&f.short)
+                .find(|v| fmt::width(v) <= room)?;
+            Some((f, value.as_str()))
+        })
+        .collect();
+    // Without the rows left out, the values may line up further left.
+    (col(&mut rows.iter().map(|(f, _)| f.label)), rows)
 }
 
 /// A text file from where the wheel left it. False when it is not text.
@@ -842,10 +1115,10 @@ fn items(n: usize) -> String {
 }
 
 /// The large picture of an entry: its content when the thumbnailer can render
-/// it, else its big icon, else a glyph. Blank while loading. With `bottom`, it
-/// sits on the bottom edge of `area`, else in the middle. Returns the cells it
+/// it, else its big icon, else a glyph. Blank while loading. With `top`, it
+/// sits on the top edge of `area`, else in the middle. Returns the cells it
 /// covers once drawn.
-fn picture(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, bottom: bool) -> Option<Rect> {
+fn picture(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, top: bool) -> Option<Rect> {
     if area.is_empty() {
         return None;
     }
@@ -860,11 +1133,11 @@ fn picture(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, bottom: bool) 
         },
     };
     match thumb {
-        Some(t) => place(buf, cx, area, &t, bottom),
+        Some(t) => place(buf, cx, area, &t, top),
         None => {
             let rect = Rect {
-                y: if bottom {
-                    area.bottom() - 1
+                y: if top {
+                    area.y
                 } else {
                     area.y + area.height / 2
                 },
@@ -872,20 +1145,18 @@ fn picture(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, bottom: bool) 
                 ..area
             };
             glyph_in(buf, rect, e, cx.icons);
+            fill(buf, rect, icon_style(e, cx.icons, cx.th));
             Some(rect)
         }
     }
 }
 
-/// Draws `t` as large as fits in `area`, on its bottom edge or in the middle.
+/// Draws `t` as large as fits in `area`, on its top edge or in the middle.
 /// Returns the cells it covers, or None when it could not be drawn yet.
-fn place(buf: &mut Buffer, cx: &mut Ctx, area: Rect, t: &Thumb, bottom: bool) -> Option<Rect> {
+fn place(buf: &mut Buffer, cx: &mut Ctx, area: Rect, t: &Thumb, top: bool) -> Option<Rect> {
     let rect = cx.pics.fit(area, t);
-    let rect = if bottom {
-        Rect {
-            y: area.bottom() - rect.height,
-            ..rect
-        }
+    let rect = if top {
+        Rect { y: area.y, ..rect }
     } else {
         rect
     };
@@ -898,13 +1169,13 @@ fn place(buf: &mut Buffer, cx: &mut Ctx, area: Rect, t: &Thumb, bottom: bool) ->
 /// when it cannot be, this draws nothing and returns false, and the caller
 /// shows the source as usual. Half blocks are too coarse to read a page, so
 /// that needs real images.
-fn page(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, bottom: bool) -> bool {
+fn page(buf: &mut Buffer, cx: &mut Ctx, area: Rect, e: &Entry, top: bool) -> bool {
     if area.is_empty() || !cx.pics.images() || !thumb::page(e) {
         return false;
     }
     let px = cx.pics.px((area.width, area.height));
     match cx.load.thumb(e, px, ThumbMode::Preview, PRIO_PREVIEW) {
-        Lookup::Ready(t) => place(buf, cx, area, &t, bottom).is_some(),
+        Lookup::Ready(t) => place(buf, cx, area, &t, top).is_some(),
         Lookup::Pending | Lookup::Failed => false,
     }
 }
@@ -948,7 +1219,7 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
             .unwrap_or_else(|| meta::kind(e)),
     ];
     if !e.is_dir {
-        facts[0] = format!("{} - {}", facts[0], fmt::size(e.size));
+        facts.push(fmt::size(e.size));
     }
     if let Some(info) = &info {
         if let Some((w, h)) = info.dimensions {
@@ -1072,5 +1343,71 @@ mod tests {
         assert!(narrow.name >= 24);
         let tiny = list_cols(30);
         assert_eq!((tiny.date, tiny.size, tiny.kind, tiny.name), (0, 0, 0, 30));
+    }
+
+    #[test]
+    fn summary_gives_a_size_only_once_every_folder_is_measured() {
+        let file = |size| Entry {
+            size,
+            ..Entry::default()
+        };
+        let folder = Entry {
+            is_dir: true,
+            size: 96,
+            ..Entry::default()
+        };
+        let (a, b) = (file(1000), file(24));
+        let items = [&folder, &a, &b];
+        // A folder's own size is not what it holds, so it never counts.
+        let unmeasured = Tally::of(&items, |_| None);
+        assert_eq!(
+            unmeasured,
+            Tally {
+                folders: 1,
+                files: 2,
+                bytes: None
+            }
+        );
+        assert_eq!(unmeasured.describe(), ("1 folder, 2 files".into(), None));
+        assert_eq!(Tally::of(&items, |_| Some(7000)).bytes, Some(8024));
+        assert_eq!(Tally::of(&[&a], |_| None).describe().0, "1 file");
+    }
+
+    #[test]
+    fn facts_drop_rows_rather_than_cut_values() {
+        let facts = [
+            Fact::new("Items", "12".into()),
+            Fact {
+                short: Some("26 Nov 2026".into()),
+                ..Fact::new("Modified", "26 Nov 2026, 3:51 PM".into())
+            },
+            Fact::new("Dimensions", "1920 × 1080".into()),
+        ];
+        let shown = |width: u16| {
+            let (col, rows) = fit_facts(&facts, width);
+            for (_, value) in &rows {
+                assert!(
+                    col as usize + fmt::width(value) <= width as usize,
+                    "{value:?} cut at {width}"
+                );
+            }
+            let rows: Vec<_> = rows.iter().map(|&(f, v)| (f.label, v)).collect();
+            (col, rows)
+        };
+        assert_eq!(
+            shown(40),
+            (
+                12,
+                vec![
+                    ("Items", "12"),
+                    ("Modified", "26 Nov 2026, 3:51 PM"),
+                    ("Dimensions", "1920 × 1080")
+                ]
+            )
+        );
+        // Narrower, the date keeps only its day.
+        assert_eq!(shown(26).1[1], ("Modified", "26 Nov 2026"));
+        // Narrower still, what cannot fit goes and the values move left.
+        assert_eq!(shown(22), (7, vec![("Items", "12")]));
     }
 }

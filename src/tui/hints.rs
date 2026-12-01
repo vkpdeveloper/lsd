@@ -591,7 +591,7 @@ const COL_GAP: u16 = 4;
 
 /// What can follow the keys typed so far, in columns above the footer, with
 /// "Esc Cancel" in the footer. False, and nothing drawn, when nothing can.
-fn which_key(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) -> bool {
+pub(super) fn which_key(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) -> bool {
     let Some((name, groups)) = following(app) else {
         return false;
     };
@@ -1158,7 +1158,7 @@ mod tests {
         let (mut app, _rx) = browse_in(tmp.path());
         let (title, keys) = next_keys(&mut app, "g");
         assert_eq!(title, "Go");
-        assert_eq!(keys, ["g", "x", "s", ",", "d", "D", "t", "T"]);
+        assert_eq!(keys, ["g", "x", "s", "f", ",", "d", "D", "t", "T"]);
         assert_eq!(
             next_keys(&mut app, "y"),
             (

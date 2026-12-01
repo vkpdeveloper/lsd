@@ -25,6 +25,8 @@ pub enum PlaceKind {
     Trash,
     /// A recent folder.
     Folder,
+    /// What fills the disk: a view of the browser's own, not a folder.
+    Storage,
 }
 
 #[derive(Clone, Debug)]

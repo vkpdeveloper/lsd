@@ -18,7 +18,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::app::{self, App, Hit, View};
+use super::app::{self, App, Hit, Loc, View};
+use super::storage;
 use super::theme::Theme;
 use super::ui::{self, text};
 use super::work::Listing;
@@ -57,9 +58,10 @@ struct Tab {
     hidden: bool,
     filter: String,
     search: String,
-    back: Vec<PathBuf>,
-    fwd: Vec<PathBuf>,
+    back: Vec<Loc>,
+    fwd: Vec<Loc>,
     marks: HashSet<PathBuf>,
+    on_storage: bool,
 }
 
 /// Opens `dir` in a new tab right after the current one, with the current
@@ -71,6 +73,7 @@ pub fn open(app: &mut App, dir: PathBuf) {
     app.tabs.at = at + 1;
     app.back.clear();
     app.fwd.clear();
+    app.on_storage = false;
     app.enter(dir);
 }
 
@@ -149,6 +152,7 @@ fn save(app: &mut App) -> Tab {
         back: std::mem::take(&mut app.back),
         fwd: std::mem::take(&mut app.fwd),
         marks: std::mem::take(&mut app.marks),
+        on_storage: app.on_storage,
     }
 }
 
@@ -187,6 +191,7 @@ fn restore(app: &mut App, tab: Tab) {
     app.marks = tab.marks;
     app.scroll = tab.scroll;
     app.follow = true;
+    app.on_storage = tab.on_storage;
 }
 
 /// The tab bar, shown only with two or more tabs: each tab's name, bold for
@@ -200,11 +205,16 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let max = share.saturating_sub(2 + GAP).clamp(1, 24);
     let mut x = area.x + 2;
     for i in 0..app.tabs.len() {
-        let path = match &app.tabs.list[i] {
-            Some(tab) => &tab.cwd,
-            None => &app.cwd,
+        let (path, on_storage) = match &app.tabs.list[i] {
+            Some(tab) => (&tab.cwd, tab.on_storage),
+            None => (&app.cwd, app.on_storage),
         };
-        let name = fmt::ellipsize_end(&ui::display_name(app, path), max as usize);
+        let name = if on_storage {
+            storage::NAME.to_string()
+        } else {
+            ui::display_name(app, path)
+        };
+        let name = fmt::ellipsize_end(&name, max as usize);
         let w = fmt::width(&name) as u16;
         let style = if i == app.tabs.at {
             Style::new().add_modifier(Modifier::BOLD)
@@ -304,7 +314,7 @@ mod tests {
         assert!(f.app.sort.reverse && f.app.sort.key == SortKey::Name);
         assert!(f.app.filter.is_empty());
         assert_eq!(f.selected(), "a3.txt");
-        assert_eq!(f.app.back, [f.root.clone()]);
+        assert_eq!(f.app.back, [Loc::Dir(f.root.clone())]);
 
         switch(&mut f.app, 1);
         f.settle();
@@ -316,6 +326,21 @@ mod tests {
         assert_eq!(f.selected(), "b2.txt");
         f.app.go_back();
         assert_eq!(f.app.cwd, f.root, "history goes back within the tab");
+    }
+
+    #[test]
+    fn a_tab_on_storage_stays_there() {
+        let mut f = fixture("storage");
+        f.app.storage = storage::Storage::scanned();
+        f.app.show_storage();
+        open(&mut f.app, f.root.clone());
+        f.settle();
+        assert!(!f.app.on_storage, "a new tab opens on the folder");
+        switch(&mut f.app, 0);
+        assert!(f.app.on_storage);
+        f.app.go_back();
+        assert!(!f.app.on_storage);
+        assert_eq!(f.app.cwd, f.root);
     }
 
     #[test]

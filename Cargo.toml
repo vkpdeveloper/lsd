@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+# Disk: finds copies of a file by their hash.
+blake3 = "1.8"
 bzip2 = "0.6"
 clap = { version = "4.5", features = ["derive"] }
 csv = "1.4"
@@ -29,6 +31,8 @@ neo_frizbee = "0.13"
 # so this keeps `cargo update` on the release candidate it was built with.
 notify = "=9.0.0-rc.4"
 pulldown-cmark = { version = "0.13", default-features = false }
+# Disk: reads the home folder on every core.
+rayon = "1.12"
 ratatui = "0.30"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "column_decltype"] }
 serde_json = { version = "1", features = ["preserve_order"] }

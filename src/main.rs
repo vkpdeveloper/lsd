@@ -1,5 +1,6 @@
 mod archive;
 mod config;
+mod df;
 mod diacritics;
 mod doc;
 mod editor;
@@ -106,6 +107,10 @@ struct Cli {
     #[arg(long, value_enum)]
     icons: Option<Icons>,
 
+    /// Open Storage: what fills the disk and what can be cleared.
+    #[arg(long)]
+    df: bool,
+
     /// When browsing: write the final folder to this file on quit with `q` (see --init).
     #[arg(long, value_name = "FILE")]
     cwd_file: Option<PathBuf>,
@@ -130,7 +135,7 @@ impl Cli {
     /// Browse unless asked for a printed view, given several paths or a file
     /// (`lsd data.json` shows the file), or printing to a pipe.
     fn browse(&self, term: &Term) -> bool {
-        if self.interactive {
+        if self.interactive || self.df {
             return true;
         }
         let printed = self.list || self.tree || self.gallery || self.one || self.print;
@@ -195,6 +200,10 @@ fn main() -> ExitCode {
         eprintln!("{}", term::TMUX_HINT);
     }
 
+    if cli.df && !term.tty {
+        eprintln!("lsd: --df needs a terminal");
+        return ExitCode::FAILURE;
+    }
     if cli.browse(&term) {
         let start = cli
             .paths
@@ -208,6 +217,7 @@ fn main() -> ExitCode {
             icons: cli.icons.unwrap_or_default(),
             config,
             cwd_file: cli.cwd_file.clone(),
+            storage: cli.df,
         };
         return match tui::run(&term, opts) {
             Ok(()) => ExitCode::SUCCESS,

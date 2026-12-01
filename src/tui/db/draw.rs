@@ -371,6 +371,7 @@ impl Explorer {
                     error: th.error,
                     add: th.add,
                     del: th.del,
+                    parts: th.parts,
                 };
                 g.draw(buf, area, &dim, &shown, v.sort);
             } else {

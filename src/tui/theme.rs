@@ -30,7 +30,23 @@ pub struct Theme {
     /// background, or green and red text when the background is unknown.
     pub add: Style,
     pub del: Style,
+    /// What fills the disk, one color per `df::Category`, in its order.
+    pub parts: [Color; 9],
 }
+
+/// The colors of what fills the disk: apps, developer, photos, movies,
+/// documents, music, system data, caches and the Trash.
+const PARTS: [Rgb; 9] = [
+    (88, 145, 245),
+    (76, 195, 120),
+    (235, 110, 170),
+    (160, 110, 235),
+    (70, 175, 225),
+    (170, 200, 70),
+    (140, 140, 150),
+    (240, 150, 60),
+    (230, 85, 80),
+];
 
 /// The accent when the terminal names none: a plain blue.
 const BLUE: Rgb = (66, 135, 245);
@@ -76,6 +92,7 @@ impl Theme {
             error: Style::new().fg(Color::Red),
             add: Style::new().bg(wash((63, 185, 80))),
             del: Style::new().bg(wash((248, 81, 73))),
+            parts: PARTS.map(rgb),
         }
     }
 
@@ -94,6 +111,17 @@ impl Theme {
             error: Style::new().fg(Color::Red),
             add: Style::new().fg(Color::Green),
             del: Style::new().fg(Color::Red),
+            parts: [
+                Color::Blue,
+                Color::Green,
+                Color::Magenta,
+                Color::LightMagenta,
+                Color::Cyan,
+                Color::Yellow,
+                Color::Gray,
+                Color::LightRed,
+                Color::Red,
+            ],
         }
     }
 

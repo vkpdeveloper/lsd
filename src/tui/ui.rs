@@ -18,6 +18,7 @@ use super::hints;
 use super::menu;
 use super::pics::Pics;
 use super::settings;
+use super::storage;
 use super::tabs;
 use super::tasks;
 use super::theme::Theme;
@@ -128,6 +129,27 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         body.x += 1;
         body.width -= 1;
     }
+    if app.on_storage {
+        app.git.pane = false;
+        storage::draw(buf, body, app, cx.th);
+    } else {
+        files(buf, body, app, cx);
+    }
+    hints(buf, hints_row, app, cx);
+    if matches!(app.mode, Mode::Help) {
+        hints::help(buf, area, app, cx.th);
+    }
+    settings::draw(buf, area, app, cx.th);
+    menu::draw(buf, area, app, cx.th);
+    extract::draw(buf, area, app, cx.th);
+    tasks::draw(buf, area, app, cx.th);
+    if matches!(app.mode, Mode::Find) {
+        find::draw(buf, area, app, cx);
+    }
+}
+
+/// The folder in the current view, with the preview pane beside it.
+fn files(buf: &mut Buffer, mut body: Rect, app: &mut App, cx: &mut Ctx) {
     let pane = (app.preview && matches!(app.view, View::Icons | View::List) && body.width >= 64)
         .then(|| {
             let w = (body.width * 3 / 10).clamp(30, 44);
@@ -169,17 +191,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     if let Some(pane) = pane {
         views::pane(buf, pane, app, cx);
     }
-    hints(buf, hints_row, app, cx);
-    if matches!(app.mode, Mode::Help) {
-        hints::help(buf, area, app, cx.th);
-    }
-    settings::draw(buf, area, app, cx.th);
-    menu::draw(buf, area, app, cx.th);
-    extract::draw(buf, area, app, cx.th);
-    tasks::draw(buf, area, app, cx.th);
-    if matches!(app.mode, Mode::Find) {
-        find::draw(buf, area, app, cx);
-    }
 }
 
 /// Columns between the parts of the top bar.
@@ -202,6 +213,10 @@ fn toolbar(buf: &mut Buffer, area: Rect, start: u16, app: &mut App, cx: &mut Ctx
     app.hits.push((Rect::new(x - 1, y, 3, 1), Hit::Back));
     app.hits.push((Rect::new(x + 2, y, 3, 1), Hit::Forward));
     let start = (start + 2).max(x + 6);
+    let right = area.right().saturating_sub(2);
+    if app.on_storage {
+        return storage::toolbar(buf, start, y, right, app, th);
+    }
 
     let crumbs = crumbs(app);
     let current = crumbs.last().map_or(0, |(name, _)| fmt::width(name)) as u16;
@@ -219,7 +234,6 @@ fn toolbar(buf: &mut Buffer, area: Rect, start: u16, app: &mut App, cx: &mut Ctx
             _ => b,
         });
     let branch_w = branch.as_deref().map_or(0, |b| GAP + fmt::width(b) as u16);
-    let right = area.right().saturating_sub(2);
     let room = right.saturating_sub(start);
 
     let filter_on = matches!(app.mode, Mode::Filter) || !app.filter.is_empty();
@@ -424,7 +438,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             Row::Gap => continue,
         };
         let row = Rect::new(area.x + 1, y, area.width - 2, 1);
-        let here = place.path == app.cwd;
+        let here = app.is_here(place);
         let (glyph, name_style) = if picked == Some(i) {
             fill(buf, row, th.sel);
             let bold = if here {
@@ -448,7 +462,11 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
         let name = fmt::ellipsize_end(&place.name, (row.right() - x - 1) as usize);
         text(buf, x, y, &name, row.right() - x, name_style);
-        app.hits.push((row, Hit::Go(place.path.clone())));
+        let hit = match place.kind {
+            PlaceKind::Storage => Hit::Storage(storage::Hit::Open),
+            _ => Hit::Go(place.path.clone()),
+        };
+        app.hits.push((row, hit));
     }
 }
 
@@ -465,6 +483,7 @@ fn place_glyph(kind: PlaceKind) -> &'static str {
         PlaceKind::Root | PlaceKind::Volume => "\u{f0a0}",
         PlaceKind::Trash => "\u{f1f8}",
         PlaceKind::Folder => "\u{f07b}",
+        PlaceKind::Storage => "\u{f200}",
     }
 }
 
@@ -504,6 +523,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         return tasks::list_keys(buf, x, y, w, app, th);
     }
     match &app.mode {
+        Mode::Normal if app.on_storage => storage::hints(buf, area, app, th),
         Mode::Normal | Mode::Visual(_) => hints::browse(buf, area, app, cx),
         Mode::Confirm(paths) => {
             let what = match paths.as_slice() {

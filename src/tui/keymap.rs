@@ -341,6 +341,7 @@ pub enum Action {
     Forward,
     Home,
     PickPlace,
+    Storage,
     CommandLine,
     Settings,
     Filter,
@@ -559,6 +560,7 @@ pub const ACTIONS: &[Info] = &[
         G::Go,
         &["g>s"],
     ),
+    a(A::Storage, "storage", "Storage", G::Go, &["g>f"]),
     a(
         A::CommandLine,
         "command_line",

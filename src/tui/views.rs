@@ -878,7 +878,7 @@ fn summary(buf: &mut Buffer, area: Rect, picked: &[&Entry], tally: &Tally, cx: &
 }
 
 /// `s` in lines at most `width` columns wide, broken between words.
-fn wrap(s: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(s: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in s.split(' ') {
         match lines.last_mut() {

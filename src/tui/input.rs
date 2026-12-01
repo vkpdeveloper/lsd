@@ -17,6 +17,7 @@ use super::git;
 use super::keymap::{self, Action, Key, Lookup};
 use super::menu;
 use super::settings;
+use super::storage;
 use super::table::Outcome;
 use super::tabs;
 use super::tasks;
@@ -210,6 +211,14 @@ fn key(app: &mut App, k: KeyEvent) {
     }
     // A message stays until the next key.
     app.status = None;
+    // Storage's own keys come before the keymap's.
+    if app.on_storage
+        && matches!(app.mode, Mode::Normal)
+        && app.keys.is_empty()
+        && storage::key(app, k)
+    {
+        return;
+    }
     match &mut app.mode {
         Mode::Normal | Mode::Visual(_) => vim(app, k),
         Mode::Filter => filter(app, k),
@@ -331,6 +340,16 @@ fn vim(app: &mut App, k: KeyEvent) {
         Lookup::None => return,
     };
     let typed = std::mem::take(&mut keys.seq);
+    // Storage isn't a folder: only going places, tabs and the like work.
+    if app.on_storage {
+        match action {
+            Action::First => app.storage.step(-isize::MAX / 2),
+            Action::Last => app.storage.step(isize::MAX / 2),
+            _ if storage::allowed(action) => run(app, action, count),
+            _ => {}
+        }
+        return;
+    }
     if action == Action::JumpToLetter {
         keys.letter = Some(typed);
         app.keys = keys;
@@ -566,7 +585,7 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
         A::FullDiff => git::focus(app, true),
         A::PickPlace => {
             // Starting at the place you're in, else the first.
-            let here = app.places().position(|p| p.path == app.cwd);
+            let here = app.places().position(|p| app.is_here(p));
             app.mode = Mode::Sidebar(here.unwrap_or(0));
         }
         // Left in the list and columns, where it isn't a move.
@@ -594,6 +613,7 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
             }
         }
         A::Home => app.home(),
+        A::Storage => app.show_storage(),
         A::Filter => app.mode = Mode::Filter,
         A::FindFiles => find::open(app, Scope::Project, Kind::Files),
         A::SearchText => find::open(app, Scope::Project, Kind::Text),
@@ -701,6 +721,7 @@ fn ex(app: &mut App, line: &str) {
         "cd" => app.cd(arg),
         "h" | "help" => app.mode = Mode::Help,
         "set" | "settings" => settings::open(app),
+        "df" | "disk" | "storage" => app.show_storage(),
         _ => app.fail(format!("Unknown command: {line}")),
     }
 }
@@ -864,9 +885,9 @@ fn sidebar(app: &mut App, k: KeyEvent) {
         KeyCode::Up | KeyCode::Char('k') => app.mode = Mode::Sidebar(at.saturating_sub(1)),
         KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
             app.mode = Mode::Normal;
-            let path = app.places().nth(at).map(|p| p.path.clone());
-            if let Some(path) = path {
-                app.go(path);
+            let place = app.places().nth(at).cloned();
+            if let Some(place) = place {
+                app.visit(&place);
             }
         }
         KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => app.mode = Mode::Normal,
@@ -1003,6 +1024,10 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 app.scroll_text(if up { -3 } else { 3 });
                 return true;
             }
+            if app.on_storage {
+                storage::wheel(app, up);
+                return true;
+            }
             let quick_look = matches!(app.mode, Mode::QuickLook);
             if !quick_look && matches!(app.view, View::Icons | View::List) {
                 app.scroll_by(if up { -1 } else { 1 } * if app.view == View::List { 3 } else { 1 });
@@ -1055,6 +1080,7 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         Hit::Diff => git::focus(app, double),
         Hit::Tab(i) => tabs::switch(app, i),
         Hit::CloseTab(i) => tabs::close(app, i),
+        Hit::Storage(hit) => storage::click(app, hit, double),
         Hit::Text
         | Hit::Key(_)
         | Hit::Act(_)
@@ -1522,5 +1548,19 @@ mod tests {
         assert!(matches!(app.mode, Mode::QuickLook));
         mouse_on(&mut app, LEFT, NONE, Some(Hit::Key(KeyCode::Esc)));
         assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn file_keys_do_nothing_on_storage() {
+        let mut app = app(&["a", "b", "c"]);
+        app.storage = storage::Storage::scanned();
+        app.show_storage();
+        // Cut, trash and rename would act on the folder behind Storage.
+        press(&mut app, "ddDr");
+        assert!(matches!(app.mode, Mode::Normal));
+        assert!(app.clip.is_none());
+        press(&mut app, "<Esc>");
+        assert!(!app.on_storage, "Esc goes back to the folder");
+        assert_eq!(app.cwd, Path::new(DIR));
     }
 }

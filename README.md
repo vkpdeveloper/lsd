@@ -36,6 +36,9 @@ files with real thumbnails, like `ls`.
   your cursor color when it is a color, else your theme's blue.
 - A sidebar like Finder's: favorites, the last five folders you visited
   (kept in `~/.local/state/lsd/recent`), and disks.
+- Storage: what fills your disk and what can go, from caches and build
+  folders to copies of your files, apps and Docker. `lsd --df` opens it. See
+  [Storage](#storage).
 - PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.
@@ -94,6 +97,7 @@ lsd -T -L 2         # print a tree, two levels deep
 lsd -g photos/      # print a gallery: a large preview of each item
 lsd data.json       # one file: pretty-printed JSON, colored code
 lsd page.html       # one file: the page as a picture
+lsd --df            # what fills the disk, and what can be cleared
 ```
 
 lsd prints instead of browsing when you pass a view flag, more than one
@@ -148,6 +152,7 @@ can be changed in [Settings](#settings).
 | `Ctrl-o` `Ctrl-i`, `[` `]` | Back, forward |
 | `~` | Home |
 | `gs` | Pick a place in the sidebar: `j` `k` move, `Enter` goes there, `Esc` comes back |
+| `gf` `:df` | Storage. See [Storage](#storage) |
 | `yy` `dd` `p` | Copy, cut, paste. `x` cuts too |
 | `v` `V` | Select a range, then `y`, `d` or `D`. `o` jumps to the other end |
 | `m` | Mark. `yy`, `dd` and `D` act on marked items |
@@ -285,6 +290,7 @@ The settings screen refuses a key that would break others and says why.
 | `forward` | `tab` `]` | Forward |
 | `home` | `~` | Home |
 | `pick_place` | `g>s` | Pick a place in the sidebar |
+| `storage` | `g>f` | Storage |
 | `command_line` | `:` | Command line |
 | `settings` | `g>,` | Settings |
 | `filter` | `/` | Filter |
@@ -391,6 +397,45 @@ Sizes last while lsd runs. When lsd notices a change in the folder you are
 in, it measures again the folders that changed and the folders above. Leaving
 a folder stops its measuring. `lsd -p` and `lsd -l` don't measure folders, so
 they stay as fast as `ls`.
+
+## Storage
+
+Storage shows what fills your disk and what can be cleared. Open it with
+`lsd --df`, `gf`, `:df` or Storage in the sidebar. It takes the place of the
+files, like a folder: the sidebar and tabs stay, and `Esc` or Back returns to
+where you were.
+
+A bar on top shows how the disk is used: apps, developer files, photos,
+movies, documents, music, caches, the Trash, and system data, which is what
+the disk holds beyond everything lsd counted. Below it are four sections.
+`Tab` or `1` to `4` switch between them.
+
+| Section | What it lists |
+| --- | --- |
+| Cleanup | What comes back on its own: package manager and build caches, `node_modules` and build folders, app caches, old logs, simulators, installers and the Trash. Developer caches and what is safe to clear start picked; what may hold your own work waits under Check first |
+| Your files | The same file in more than one place, and screenshots older than 90 days. Copies under 1 MB and project folders are left out |
+| Apps | Apps by size, with the files each keeps in your home folder |
+| Docker | Container logs, old builds, the build cache, unused images, stopped containers and unused volumes. Only when Docker is installed |
+
+The details beside the list say what clearing the selected row touches, line
+by line.
+
+| Key | Action |
+| --- | --- |
+| `j` `k`, `gg` `G` | Move |
+| `Space` `m` | Pick, unpick |
+| `Enter` `l` | Into the details. `Space` there leaves a line out, or picks which copy stays |
+| `h` `Esc` | Back to the list. `Esc` on the list leaves Storage |
+| `c` | Clear what is picked, once you press `y` |
+| `r` | Look again |
+| `L` | Docker only: keep logs small, at most 30 MB for each new container. Docker restarts |
+
+Cleanup and Docker delete for good, and the question says so first. Files are
+only deleted inside your home folder; Homebrew, Docker and system package
+caches are cleared by their own tools. Copies, screenshots and apps go to the
+Trash, so `u` puts them back. On Linux, an app from a package manager is
+removed by it, in the terminal, which may ask for your password. Cleanup
+writes down what it cleared in `~/.local/state/lsd/cleared.log`.
 
 ## Git
 

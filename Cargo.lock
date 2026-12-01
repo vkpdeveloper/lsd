@@ -1511,6 +1511,7 @@ version = "0.1.21"
 dependencies = [
  "anyhow",
  "base64",
+ "blake3",
  "bzip2",
  "clap",
  "csv",
@@ -1524,6 +1525,7 @@ dependencies = [
  "notify",
  "pulldown-cmark",
  "ratatui",
+ "rayon",
  "rusqlite",
  "serde_json",
  "syntect",

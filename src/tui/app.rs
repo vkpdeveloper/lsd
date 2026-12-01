@@ -20,6 +20,7 @@ use super::keymap::{self, Keymap};
 use super::menu::Menu;
 use super::settings;
 use super::sizes::Sizes;
+use super::storage::{self, Storage};
 use super::table::{self, Table};
 use super::tabs::Tabs;
 use super::tasks::{self, Tasks};
@@ -29,7 +30,7 @@ use crate::config::{self, Prefs};
 use crate::entry::{Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::glyph::Icons;
-use crate::places::{self, Place};
+use crate::places::{self, Place, PlaceKind};
 use crate::{archive, doc, editor, fsops, leaf, rename};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,13 @@ impl View {
     }
 }
 
+/// Where a tab is: a folder, or Storage. Back and forward go through both.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Loc {
+    Dir(PathBuf),
+    Storage,
+}
+
 /// A program that takes over the terminal until it quits.
 pub enum Handoff {
     /// Leaf, reading a document.
@@ -71,6 +79,9 @@ pub enum Handoff {
     },
     /// The editor, on the config file, which is read again after.
     Config { editor: String, path: PathBuf },
+    /// Commands that remove apps on Linux, one after another, which may ask
+    /// for a password.
+    Run(Vec<Vec<String>>),
 }
 
 pub enum Mode {
@@ -186,6 +197,8 @@ pub enum Hit {
     CloseTab(usize),
     /// A result in the finder, by index.
     Found(usize),
+    /// Something in Storage, or the place itself.
+    Storage(storage::Hit),
 }
 
 /// What the background check in `App::tick` found.
@@ -237,8 +250,12 @@ pub struct App {
     pub mode: Mode,
     pub marks: HashSet<PathBuf>,
     pub clip: Option<Clip>,
-    pub back: Vec<PathBuf>,
-    pub fwd: Vec<PathBuf>,
+    pub back: Vec<Loc>,
+    pub fwd: Vec<Loc>,
+    /// Storage shows in place of the folder, which stays loaded underneath.
+    pub on_storage: bool,
+    /// What fills the disk, shared by every tab.
+    pub storage: Storage,
     /// Last selected name per folder, restored on return.
     pub(super) memory: HashMap<PathBuf, String>,
     /// Name to select once the current folder (re)loads.
@@ -314,7 +331,12 @@ impl App {
             p
         };
         let favorites: Vec<Place> = places::favorites().into_iter().map(canon).collect();
-        let locations: Vec<Place> = places::locations().into_iter().map(canon).collect();
+        let mut locations: Vec<Place> = places::locations().into_iter().map(canon).collect();
+        locations.push(Place {
+            name: storage::NAME.into(),
+            path: PathBuf::new(),
+            kind: PlaceKind::Storage,
+        });
         let recent = places::recent(|dir| {
             favorites
                 .iter()
@@ -341,6 +363,8 @@ impl App {
             clip: None,
             back: Vec::new(),
             fwd: Vec::new(),
+            on_storage: false,
+            storage: Storage::default(),
             memory: HashMap::new(),
             pending: None,
             dirs: HashMap::new(),
@@ -594,13 +618,65 @@ impl App {
 
     // Navigation
 
+    /// Where this tab is now.
+    pub fn here(&self) -> Loc {
+        if self.on_storage {
+            Loc::Storage
+        } else {
+            Loc::Dir(self.cwd.clone())
+        }
+    }
+
     pub fn go(&mut self, path: PathBuf) {
-        if path == self.cwd {
+        if path == self.cwd && !self.on_storage {
             return;
         }
-        self.back.push(self.cwd.clone());
+        self.back.push(self.here());
         self.fwd.clear();
-        self.enter(path);
+        self.arrive(Loc::Dir(path));
+    }
+
+    /// Shows Storage in place of the folder.
+    pub fn show_storage(&mut self) {
+        if self.on_storage {
+            return;
+        }
+        self.back.push(self.here());
+        self.fwd.clear();
+        self.arrive(Loc::Storage);
+    }
+
+    /// Goes to a sidebar place.
+    pub fn visit(&mut self, place: &Place) {
+        match place.kind {
+            PlaceKind::Storage => self.show_storage(),
+            _ => self.go(place.path.clone()),
+        }
+    }
+
+    /// Whether this tab is at a sidebar place.
+    pub fn is_here(&self, place: &Place) -> bool {
+        match place.kind {
+            PlaceKind::Storage => self.on_storage,
+            _ => !self.on_storage && place.path == self.cwd,
+        }
+    }
+
+    fn arrive(&mut self, loc: Loc) {
+        self.mode = Mode::Normal;
+        match loc {
+            Loc::Storage => {
+                self.on_storage = true;
+                self.storage.open();
+            }
+            // The folder left for Storage is as it was: same filter, marks
+            // and selection.
+            Loc::Dir(path) if path == self.cwd => self.on_storage = false,
+            Loc::Dir(path) => {
+                self.on_storage = false;
+                self.enter(path);
+            }
+        }
     }
 
     /// Goes to the folder holding `path` and selects it.
@@ -610,6 +686,9 @@ impl App {
         };
         let name = name.to_string_lossy().into_owned();
         if dir == self.cwd {
+            if self.on_storage {
+                self.go(dir.to_path_buf());
+            }
             if let Some(i) = self.position(&name) {
                 self.select(i);
             }
@@ -629,16 +708,16 @@ impl App {
     }
 
     pub fn go_back(&mut self) {
-        if let Some(path) = self.back.pop() {
-            self.fwd.push(self.cwd.clone());
-            self.enter(path);
+        if let Some(loc) = self.back.pop() {
+            self.fwd.push(self.here());
+            self.arrive(loc);
         }
     }
 
     pub fn go_forward(&mut self) {
-        if let Some(path) = self.fwd.pop() {
-            self.back.push(self.cwd.clone());
-            self.enter(path);
+        if let Some(loc) = self.fwd.pop() {
+            self.back.push(self.here());
+            self.arrive(loc);
         }
     }
 
@@ -1164,6 +1243,8 @@ impl App {
                 (Some(dir), Some(name)) if dir == self.cwd => {
                     self.pending = Some(name.to_string_lossy().into_owned());
                 }
+                // Storage stays: undoing there puts back what it cleared.
+                _ if self.on_storage => {}
                 _ => self.reveal(&path),
             }
         }
@@ -1594,7 +1675,37 @@ mod tests {
         // Going somewhere new drops the forward history.
         app.go(b.clone());
         assert!(app.fwd.is_empty());
-        assert_eq!(app.back, [dir.clone(), a]);
+        assert_eq!(app.back, [Loc::Dir(dir.clone()), Loc::Dir(a)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn storage_is_a_place_in_the_history() {
+        let dir = std::env::temp_dir().join(format!("lsd-tui-storage-{}", std::process::id()));
+        let a = dir.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(dir.clone(), None, Sort::default(), false, tx);
+        app.storage = Storage::scanned();
+        app.go(a.clone());
+        app.show_storage();
+        assert!(app.on_storage);
+        assert_eq!(app.cwd, a, "the folder waits behind Storage");
+
+        app.go_back();
+        assert!(!app.on_storage);
+        assert_eq!(app.cwd, a);
+        assert_eq!(app.fwd, [Loc::Storage]);
+        app.go_forward();
+        assert!(app.on_storage);
+
+        // Going to a folder leaves Storage, and Back returns to it.
+        app.go(dir.clone());
+        assert!(!app.on_storage);
+        assert_eq!(app.cwd, dir);
+        app.go_back();
+        assert!(app.on_storage);
+        assert_eq!(app.back, [Loc::Dir(dir.clone()), Loc::Dir(a)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

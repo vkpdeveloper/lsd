@@ -16,6 +16,7 @@ mod menu;
 mod pics;
 mod settings;
 mod sizes;
+mod storage;
 mod table;
 mod tabs;
 mod tasks;
@@ -68,6 +69,8 @@ pub struct Options {
     /// When set, the directory the user ended in is written here on quit, so a
     /// shell function can `cd` to it.
     pub cwd_file: Option<PathBuf>,
+    /// Opens on Storage instead of the folder (`lsd --df`).
+    pub storage: bool,
 }
 
 type Backend = CrosstermBackend<BufWriter<Stdout>>;
@@ -90,6 +93,9 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     let mut app = App::new(dir, select, opts.sort, opts.show_hidden, tx.clone());
     app.icons = opts.icons;
     settings::configure(&mut app, opts.config);
+    if opts.storage {
+        app.show_storage();
+    }
     let load = Loader::new(&tx);
     let input = Input::spawn(tx.clone());
 
@@ -244,6 +250,24 @@ impl Input {
     }
 }
 
+/// Runs each command in the terminal, which may ask for a password, and
+/// stops at the first that fails.
+fn run_all(commands: &[Vec<String>]) -> Result<(), String> {
+    for argv in commands {
+        let Some((program, args)) = argv.split_first() else {
+            continue;
+        };
+        let status = std::process::Command::new(program)
+            .args(args)
+            .status()
+            .map_err(|e| format!("Couldn't run {program}: {e}"))?;
+        if !status.success() {
+            return Err(format!("{} didn't finish", argv.join(" ")));
+        }
+    }
+    Ok(())
+}
+
 struct Tui {
     app: App,
     load: Loader,
@@ -290,6 +314,10 @@ impl Tui {
                 Some(at) => wait.min(at.saturating_duration_since(now)),
                 None => wait,
             };
+            let wait = match self.app.storage.due() {
+                Some(at) => wait.min(at.saturating_duration_since(now)),
+                None => wait,
+            };
             let wait = if self.pics.uploading() {
                 Duration::ZERO
             } else {
@@ -327,6 +355,9 @@ impl Tui {
             if self.app.keys.due().is_some_and(|at| at <= now) {
                 self.app.keys.open = true;
                 dirty = true;
+            }
+            if self.app.storage.due().is_some_and(|at| at <= now) {
+                dirty |= storage::beat(&mut self.app);
             }
             if dirty && self.app.defer.is_none() {
                 self.draw(terminal)?;
@@ -369,6 +400,7 @@ impl Tui {
             Handoff::Edit { editor, path, line } => editor::open(editor, path, *line),
             Handoff::Rename { editor, list, .. } => editor::open(editor, list, None),
             Handoff::Config { editor, path } => editor::open(editor, path, None),
+            Handoff::Run(commands) => run_all(commands),
         };
         enable_raw_mode()?;
         execute!(
@@ -392,6 +424,10 @@ impl Tui {
         }
         if matches!(handoff, Handoff::Config { .. }) {
             settings::edited(&mut self.app, result);
+            return Ok(());
+        }
+        if matches!(handoff, Handoff::Run(_)) {
+            storage::ran(&mut self.app, result);
             return Ok(());
         }
         match result {

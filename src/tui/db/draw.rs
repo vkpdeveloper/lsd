@@ -9,6 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthChar;
 
+use super::editor::Mode;
 use super::worker::Val;
 use super::{Edits, Explorer, Focus, Input, POPUP_ROWS, View};
 use crate::fmt;
@@ -33,10 +34,17 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl-s", "Save all changes"),
     ("e  E", "SQL editor, hide it"),
     ("Ctrl-r  F5", "Run the statement at the cursor"),
+    ("Esc", "Stop typing, then back to rows"),
+    ("Enter", "Run, when not typing"),
+    ("i a o", "Type, as in vim"),
+    ("w b e  f t  %", "Move, as in vim"),
+    ("d c y  p  x", "Delete, change, copy, as in vim"),
+    ("u  Ctrl-r", "Undo, redo, when not typing"),
+    ("v  V", "Select characters, lines"),
     ("Up  Down", "Earlier statements"),
     ("Tab", "Take the completion"),
     ("Ctrl-Space", "Show completions"),
-    ("Esc", "Stop the query, leave the editor"),
+    ("Esc", "Stop the query"),
     ("?", "These keys"),
     ("q  Esc", "Back"),
 ];
@@ -403,6 +411,22 @@ impl Explorer {
             " SQL "
         };
         text(buf, area.x + 1, area.y, label, area.width, rule);
+        if focused {
+            // The mode and any half-typed command, where vim shows them.
+            let mode = match self.editor.mode {
+                Mode::Insert => " INSERT ",
+                Mode::Normal => "",
+                Mode::Visual { line: false } => " VISUAL ",
+                Mode::Visual { line: true } => " VISUAL LINE ",
+            };
+            let right = area.right().saturating_sub(1);
+            text_right(buf, right, area.y, mode, th.accent);
+            let pending = self.editor.pending();
+            if !pending.is_empty() {
+                let right = right.saturating_sub(fmt::width(mode) as u16 + 1);
+                text_right(buf, right, area.y, &format!(" {pending} "), Style::new());
+            }
+        }
 
         let lines = self.editor.lines();
         let gutter = lines.to_string().len() as u16;
@@ -435,6 +459,12 @@ impl Explorer {
         }
         let colored = self.colored.as_ref().map_or(&[][..], |(_, l)| l.as_slice());
         let e = &self.editor;
+        let sel = e.selection();
+        let selected = |row: usize, col: usize| match sel {
+            Some((a, b, true)) => (a.0..=b.0).contains(&row),
+            Some((a, b, false)) => a <= (row, col) && (row, col) <= b,
+            None => false,
+        };
         for (i, row) in (e.top..lines).take(h).enumerate() {
             let y = body.y + i as u16;
             let here = row == e.row;
@@ -460,34 +490,48 @@ impl Explorer {
                 }
             }
             let mut x = body.x;
+            let mut whole = true;
             for (col, (c, style)) in chars.iter().enumerate().skip(e.left) {
                 let cw = c.width().unwrap_or(0) as u16;
                 if x + cw > body.right() {
+                    whole = false;
                     break;
                 }
                 let mut style = *style;
+                if selected(row, col) {
+                    style = style.patch(th.sel);
+                }
                 if here && col == e.col && focused {
                     style = style.add_modifier(Modifier::REVERSED);
                 }
                 buf.set_string(x, y, c.to_string(), style);
                 x += cw;
             }
+            // The line's end, selected or under the cursor.
+            let end = Position::new(x, y);
+            if whole && x < body.right() && selected(row, chars.len()) {
+                buf.set_string(x, y, " ", th.sel);
+            }
             if here
                 && focused
                 && e.col >= chars.len()
                 && x < body.right()
-                && let Some(cell) = buf.cell_mut(Position::new(x, y))
+                && let Some(cell) = buf.cell_mut(end)
             {
                 cell.set_symbol(" ");
                 cell.modifier.insert(Modifier::REVERSED);
             }
         }
         if self.editor.is_empty() && focused {
+            let tip = match self.editor.mode {
+                Mode::Insert => "Ctrl-r runs the statement at the cursor",
+                _ => "i to type, Enter runs the statement",
+            };
             text(
                 buf,
                 body.x + 2,
                 body.y,
-                "Ctrl-r runs the statement at the cursor",
+                tip,
                 body.width.saturating_sub(2),
                 th.faint,
             );
@@ -563,9 +607,16 @@ impl Explorer {
             Input::Search(_) => &[("Enter", "Search"), ("Esc", "Cancel")],
             Input::Leave => &[("y", "Save"), ("n", "Discard"), ("Esc", "Stay")],
             Input::None if self.running => &[("Esc", "Stop")],
-            Input::None if self.focus == Focus::Editor => {
-                &[("Ctrl-r", "Run"), ("Esc", "Back to rows")]
-            }
+            Input::None if self.focus == Focus::Editor => match self.editor.mode {
+                Mode::Insert => &[("Ctrl-r", "Run"), ("Esc", "Stop typing")],
+                Mode::Normal => &[("Enter", "Run"), ("i", "Type"), ("Esc", "Back to rows")],
+                Mode::Visual { .. } => &[
+                    ("d", "Delete"),
+                    ("y", "Copy"),
+                    ("c", "Change"),
+                    ("Esc", "Cancel"),
+                ],
+            },
             Input::None => &[("e", "SQL"), ("?", "Keys")],
         };
         let kw = keys_width(pairs);

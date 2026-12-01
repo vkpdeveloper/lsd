@@ -1,5 +1,6 @@
 //! A SQLite database, full screen: its tables and views on the left, their
-//! rows in the table viewer's grid, and a SQL editor with completion below.
+//! rows in the table viewer's grid, and a SQL editor with vim's keys and
+//! completion below.
 //!
 //! Every query runs on the worker (see `worker`); this side keeps only the
 //! pages of rows on screen, the pending edits, and the editor.
@@ -28,7 +29,7 @@ use super::table::{Field, Grid, Outcome};
 use super::work::Msg;
 use crate::doc::Line;
 use crate::entry::Entry;
-use editor::Editor;
+use editor::{Editor, Mode};
 use sql::Want;
 use worker::{Changes, Col, Handles, Key, PAGE, Request, Row, Schema, Source, Val};
 
@@ -421,8 +422,7 @@ impl Explorer {
                     None => {}
                 }
                 if self.objects().is_empty() && self.view.is_none() {
-                    self.show_editor = true;
-                    self.focus = Focus::Editor;
+                    self.write_sql();
                 }
             }
             Reply::Opened(Err(err)) => self.error = Some(err),
@@ -752,10 +752,7 @@ impl Explorer {
             KeyCode::Char('c') if ctrl => return Some(self.leave()),
             KeyCode::Char('q') | KeyCode::Esc if !ctrl => return Some(self.leave()),
             KeyCode::Char('?') => self.keys = true,
-            KeyCode::Char('e') if !ctrl => {
-                self.show_editor = true;
-                self.focus = Focus::Editor;
-            }
+            KeyCode::Char('e') if !ctrl => self.write_sql(),
             KeyCode::Char('E') => {
                 self.show_editor = false;
                 self.popup = None;
@@ -1141,7 +1138,59 @@ impl Explorer {
 
     // The editor
 
+    /// Shows the editor, ready to type in.
+    fn write_sql(&mut self) {
+        self.show_editor = true;
+        self.focus = Focus::Editor;
+        self.editor.start_insert();
+    }
+
     fn editor_key(&mut self, k: KeyEvent, paste: bool) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::F(5) => return self.run(),
+            KeyCode::Char('s') if ctrl => {
+                self.save(false);
+                return;
+            }
+            _ => {}
+        }
+        if self.editor.mode == Mode::Insert {
+            self.insert_key(k, paste);
+            return;
+        }
+        // Normal and visual mode: Esc leaves the editor once nothing is
+        // left to cancel, and Enter runs the statement.
+        let idle = self.editor.pending().is_empty() && self.editor.mode == Mode::Normal;
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('c') if k.code == KeyCode::Esc || ctrl => {
+                if !self.editor.escape() {
+                    self.focus = Focus::Grid;
+                }
+                return;
+            }
+            KeyCode::Enter if idle => return self.run(),
+            KeyCode::Char('?') if idle => {
+                self.keys = true;
+                return;
+            }
+            KeyCode::Up if idle && self.editor.at_first_line() => return self.recall(true),
+            KeyCode::Down if idle && self.editor.at_last_line() && self.history.is_some() => {
+                return self.recall(false);
+            }
+            _ => {}
+        }
+        let version = self.editor.version;
+        self.editor.vim_key(k);
+        if self.editor.version != version {
+            self.error_at = None;
+        }
+        if self.editor.mode == Mode::Insert {
+            self.popup = None;
+        }
+    }
+
+    fn insert_key(&mut self, k: KeyEvent, paste: bool) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if let Some(p) = &mut self.popup {
             let n = p.items.len();
@@ -1165,23 +1214,15 @@ impl Explorer {
                     }
                     self.popup = None;
                 }
-                KeyCode::Esc => {
-                    self.popup = None;
-                    return;
-                }
                 _ => {}
             }
         }
         match k.code {
             KeyCode::Char('r') if ctrl => return self.run(),
-            KeyCode::F(5) => return self.run(),
-            KeyCode::Char('s') if ctrl => {
-                self.save(false);
-                return;
-            }
+            // Esc closes the completions too, as it ends typing.
             KeyCode::Esc | KeyCode::Char('c') if k.code == KeyCode::Esc || ctrl => {
                 self.popup = None;
-                self.focus = Focus::Grid;
+                self.editor.escape();
                 return;
             }
             KeyCode::Char('n') | KeyCode::Char(' ') if ctrl => return self.complete(true),
@@ -1192,7 +1233,7 @@ impl Explorer {
             _ => {}
         }
         let version = self.editor.version;
-        if !self.editor.key(k) {
+        if !self.editor.insert_key(k) {
             return;
         }
         if self.editor.version != version {
@@ -1215,6 +1256,18 @@ impl Explorer {
             KeyCode::Backspace | KeyCode::Delete if self.popup.is_some() => self.complete(false),
             _ => self.popup = None,
         }
+    }
+
+    /// Text pasted in one piece, which the editor takes whole when it has
+    /// the keys. False when it doesn't, and the text is typed instead.
+    pub fn paste(&mut self, text: &str) -> bool {
+        if self.focus != Focus::Editor || !matches!(self.input, Input::None) {
+            return false;
+        }
+        self.popup = None;
+        self.editor.paste(text);
+        self.error_at = None;
+        true
     }
 
     /// Shows what fits at the cursor. `asked` shows it even before typing.
@@ -1391,8 +1444,7 @@ impl Explorer {
         }
         let text = self.editor.text();
         let Some(range) = sql::statement_at(&text, self.editor.cursor()) else {
-            self.show_editor = true;
-            self.focus = Focus::Editor;
+            self.write_sql();
             self.say("Write a statement first, then Ctrl-r runs it", false);
             return;
         };
@@ -1452,10 +1504,13 @@ impl Explorer {
                     return true;
                 }
                 if a.editor.contains(pos) {
-                    self.focus = Focus::Editor;
-                    if a.text.contains(pos) {
-                        let row = self.editor.top + (m.row - a.text.y) as usize;
-                        let col = self.editor.left + (m.column - a.text.x) as usize;
+                    let text = a.text;
+                    if self.focus != Focus::Editor {
+                        self.write_sql();
+                    }
+                    if text.contains(pos) {
+                        let row = self.editor.top + (m.row - text.y) as usize;
+                        let col = self.editor.left + (m.column - text.x) as usize;
                         self.editor.click(row, col);
                     }
                     return true;
@@ -1481,10 +1536,7 @@ impl Explorer {
                         self.pick.saturating_sub(3)
                     };
                 } else if a.editor.contains(pos) {
-                    let code = if down { KeyCode::Down } else { KeyCode::Up };
-                    for _ in 0..3 {
-                        self.editor.key(KeyEvent::from(code));
-                    }
+                    self.editor.scroll(if down { 3 } else { -3 });
                 } else {
                     let rows = self.shown_rows();
                     let Some(v) = &mut self.view else {

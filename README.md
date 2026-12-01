@@ -367,11 +367,11 @@ another app holds a lock, lsd says so after two seconds instead of waiting.
 | `o` | Add a row |
 | `dd` | Delete the row, or keep it again |
 | `Ctrl-s` | Save every change in one transaction |
-| `e` `E` | Show the SQL editor, hide it |
-| `Ctrl-r` `F5` | Run the statement under the cursor |
+| `e` `E` | Show the SQL editor, ready to type, hide it |
+| `Ctrl-r` `F5` | Run the statement under the cursor. `Enter` does too when you're not typing |
 | `Tab`, `Ctrl-n` `Ctrl-p` | Take a completion, pick another. `Ctrl-Space` shows them |
 | `Up` `Down` | Earlier statements, from the first or last line |
-| `Esc` `Ctrl-c` | Stop a running query; leave the editor |
+| `Esc` `Ctrl-c` | Stop a running query; stop typing, then leave the editor |
 | `?` | These keys |
 | `q` `Esc` | Back to the files. With unsaved edits, lsd asks first |
 
@@ -384,6 +384,15 @@ offers what fits where the cursor is: tables after `FROM` or `JOIN`, a
 table's columns after `alias.`, the columns in scope after `SELECT` or
 `WHERE`. Results of a `SELECT` page and sort like a table. A statement that
 changes rows says how many and reloads the tables.
+
+The SQL editor works like vim. It opens in insert mode, ready to type, and
+`Esc` goes to normal mode. There you have vim's moves with counts (`h` `j` `k`
+`l`, `w` `b` `e`, `0` `^` `$`, `gg` `G`, `f` `t` `;` `,`, `%`, `{` `}`), `d`
+`c` and `y` with a move or a text object (`d2w`, `ciw`, `di(`, `da'`), `dd`
+`cc` `yy`, `x` `s` `D` `C` `p` `P` `r` `J` `~`, and `i` `a` `I` `A` `o` `O`
+to type again. `u` and `Ctrl-r` undo and redo. `v` and `V` select characters
+or lines, for `d` `y` `c` `p`, or `U` `u` `~` to change their case. Pasted
+text goes in as text in every mode, so normal mode never reads it as keys.
 
 ## Leaf
 

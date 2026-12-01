@@ -33,8 +33,8 @@ use anyhow::Context;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::terminal::{
     self as cterm, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -130,6 +130,7 @@ fn setup(kitty_keys: bool) -> anyhow::Result<Terminal<Backend>> {
         }
         let _ = execute!(
             io::stdout(),
+            DisableBracketedPaste,
             DisableMouseCapture,
             LeaveAlternateScreen,
             cursor::Show
@@ -138,7 +139,15 @@ fn setup(kitty_keys: bool) -> anyhow::Result<Terminal<Backend>> {
         hook(info);
     }));
     let mut out = BufWriter::with_capacity(1 << 16, io::stdout());
-    execute!(out, EnterAlternateScreen, EnableMouseCapture, cursor::Hide)?;
+    // Pastes come as one piece of text, not keys, so the SQL editor's normal
+    // mode doesn't take them for commands.
+    execute!(
+        out,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        cursor::Hide
+    )?;
     if kitty_keys {
         execute!(out, PUSH_KEYS)?;
     }
@@ -156,7 +165,13 @@ fn restore(terminal: &mut Terminal<Backend>, cleanup: &[u8], kitty_keys: bool) {
     if kitty_keys {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
+    let _ = execute!(
+        out,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        cursor::Show
+    );
     let _ = disable_raw_mode();
 }
 
@@ -320,7 +335,12 @@ impl Tui {
         if self.kitty_keys {
             execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
         }
-        execute!(terminal.backend_mut(), DisableMouseCapture, cursor::Show)?;
+        execute!(
+            terminal.backend_mut(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            cursor::Show
+        )?;
         disable_raw_mode()?;
         let result = match &handoff {
             Handoff::Leaf { leaf, path } => leaf::open(leaf, path).map_err(|reason| {
@@ -331,7 +351,12 @@ impl Tui {
             Handoff::Rename { editor, list, .. } => editor::open(editor, list, None),
         };
         enable_raw_mode()?;
-        execute!(terminal.backend_mut(), EnterAlternateScreen, cursor::Hide)?;
+        execute!(
+            terminal.backend_mut(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            cursor::Hide
+        )?;
         if self.kitty_keys {
             execute!(terminal.backend_mut(), PUSH_KEYS)?;
         }

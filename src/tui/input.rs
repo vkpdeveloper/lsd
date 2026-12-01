@@ -112,8 +112,32 @@ pub fn handle(app: &mut App, clicks: &mut Clicks, event: Event) -> bool {
             true
         }
         Event::Mouse(m) => mouse(app, clicks, m),
+        Event::Paste(text) => {
+            paste(app, &text);
+            true
+        }
         Event::Resize(..) => true,
         _ => false,
+    }
+}
+
+/// Pasted text. The SQL editor takes it whole, so its normal mode doesn't
+/// read it as commands; everywhere else it's typed, as it was before
+/// terminals marked pastes.
+fn paste(app: &mut App, text: &str) {
+    if let Mode::Db(x) = &mut app.mode
+        && x.paste(text)
+    {
+        return;
+    }
+    for c in text.replace("\r\n", "\n").chars() {
+        let code = match c {
+            '\n' | '\r' => KeyCode::Enter,
+            '\t' => KeyCode::Tab,
+            c if c.is_control() => continue,
+            c => KeyCode::Char(c),
+        };
+        key(app, KeyEvent::new(code, KeyModifiers::NONE));
     }
 }
 

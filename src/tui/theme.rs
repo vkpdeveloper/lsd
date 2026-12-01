@@ -1,9 +1,9 @@
 //! Styles that fit the user's terminal theme. Text keeps the terminal's own
-//! colors and the accent is the theme's ANSI blue. When the terminal tells us
-//! its background, surfaces (bars, sidebar, inactive selection) are mixed from
-//! it; otherwise everything falls back to attributes that need no RGB.
-
-use std::time::Duration;
+//! colors. The accent is the cursor color when that is a real color, as Leaf
+//! does, else the theme's ANSI blue. When the terminal tells us its
+//! background, surfaces (sidebar, pills, bars) are the background tinted
+//! toward the accent; otherwise everything falls back to attributes that need
+//! no RGB.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -11,15 +11,15 @@ use crate::halfblock;
 use crate::term::{Colors, Rgb};
 
 pub struct Theme {
-    /// Toolbar, sidebar and path bar.
+    /// The sidebar, bars and panels: a faint surface.
     pub chrome: Style,
-    /// Inactive selection and the surface behind a selected icon.
+    /// Pills, the inactive selection and the surface behind a selected icon.
     pub soft: Style,
     /// Every other row in the list view.
     pub stripe: Style,
     /// The selection: a wash of the accent behind the normal text.
     pub sel: Style,
-    /// Accent text, for marks.
+    /// Accent text, for marks and the current place.
     pub accent: Style,
     /// Secondary text.
     pub dim: Style,
@@ -32,16 +32,13 @@ pub struct Theme {
     pub del: Style,
 }
 
-impl Theme {
-    /// The theme for `colors`, from `term::ask`, with the terminal's own blue
-    /// when it says. Must run before anything reads input.
-    pub fn detect(colors: Option<Colors>, truecolor: bool) -> Theme {
-        // Only worth a second round trip when the terminal answered the first.
-        let accent = colors.and_then(|_| query_palette(4, Duration::from_millis(100)));
-        Theme::new(colors, accent, truecolor)
-    }
+/// The accent when the terminal names none: a plain blue.
+const BLUE: Rgb = (66, 135, 245);
 
-    pub fn new(colors: Option<Colors>, accent: Option<Rgb>, truecolor: bool) -> Theme {
+impl Theme {
+    /// The theme for `colors`, from `term::ask`, or the plain one when the
+    /// terminal did not say.
+    pub fn detect(colors: Option<Colors>, truecolor: bool) -> Theme {
         let Some(c) = colors else {
             return Theme::plain();
         };
@@ -57,16 +54,23 @@ impl Theme {
             let amount = if c.is_dark() { 0.2 } else { 0.14 };
             rgb(blend(c.bg, color, amount))
         };
-        // The selection is a wash of the theme's blue under the theme's own
-        // text, softer than a solid bar. Without the actual blue, a plain one.
-        let blue = accent.unwrap_or((66, 135, 245));
+        let cursor = c.cursor.filter(|&cursor| is_accent(cursor, c.bg));
+        let accent = cursor.or(c.blue).unwrap_or(BLUE);
+        // A little of the text color makes a surface show on pure black or
+        // white, and a little of the accent tints it to match the theme.
+        let surface = |amount: f32| rgb(blend(c.mix(amount), accent, amount * 0.6));
         let tint = if c.is_dark() { 0.36 } else { 0.22 };
         Theme {
-            chrome: Style::new().bg(mix(0.06)),
-            soft: Style::new().bg(mix(if c.is_dark() { 0.16 } else { 0.12 })),
+            chrome: Style::new().bg(surface(0.08)),
+            soft: Style::new().bg(surface(0.16)),
             stripe: Style::new().bg(mix(0.025)),
-            sel: Style::new().bg(rgb(blend(c.bg, blue, tint))).fg(rgb(c.fg)),
-            accent: Style::new().fg(Color::Blue),
+            // The selection is a wash of the accent under the theme's own
+            // text, softer than a solid bar.
+            sel: Style::new()
+                .bg(rgb(readable_wash(c, accent, tint)))
+                .fg(rgb(c.fg)),
+            // Color::Blue is the theme's blue even when it did not say which.
+            accent: Style::new().fg(cursor.map_or(Color::Blue, rgb)),
             dim: Style::new().fg(mix(0.55)),
             faint: Style::new().fg(mix(0.3)),
             error: Style::new().fg(Color::Red),
@@ -99,6 +103,24 @@ impl Theme {
     }
 }
 
+/// Whether the cursor color `rgb` can be the accent: colorful, since cursors
+/// are often just the text color or a gray, and readable on `bg`.
+fn is_accent(rgb: Rgb, bg: Rgb) -> bool {
+    let (r, g, b) = rgb;
+    let chroma = r.max(g).max(b) - r.min(g).min(b);
+    chroma >= 64 && contrast(rgb, bg) >= 3.0
+}
+
+/// The background washed `tint` of the way toward `color`, or less when the
+/// text would no longer read well on it.
+fn readable_wash(c: Colors, color: Rgb, tint: f32) -> Rgb {
+    let mut tint = tint;
+    while tint > 0.05 && contrast(blend(c.bg, color, tint), c.fg) < 4.5 {
+        tint -= 0.04;
+    }
+    blend(c.bg, color, tint)
+}
+
 /// `amount` (0..=1) of the way from `a` to `b`.
 fn blend(a: Rgb, b: Rgb, amount: f32) -> Rgb {
     let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
@@ -106,7 +128,6 @@ fn blend(a: Rgb, b: Rgb, amount: f32) -> Rgb {
 }
 
 /// WCAG contrast ratio between two colors.
-#[cfg(test)]
 fn contrast(a: Rgb, b: Rgb) -> f32 {
     let lum = |(r, g, b): Rgb| {
         let lin = |v: u8| {
@@ -123,107 +144,85 @@ fn contrast(a: Rgb, b: Rgb) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-/// Asks for one ANSI palette entry with OSC 4, using DA1 as a sentinel like
-/// `term::ask` so silent terminals answer at once.
-// TODO(term): this duplicates the tty plumbing in term.rs; `term::ask` could
-// return the accent too and this would go away.
-fn query_palette(index: u8, timeout: Duration) -> Option<Rgb> {
-    let request = format!("\x1b]4;{index};?\x1b\\\x1b[c");
-    let reply = query_tty(request.as_bytes(), timeout)?;
-    parse_rgb(&reply, &format!("]4;{index};rgb:"))
-}
-
-fn query_tty(request: &[u8], timeout: Duration) -> Option<String> {
-    use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
-    use std::time::Instant;
-
-    let mut tty = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-        .ok()?;
-    let fd = tty.as_raw_fd();
-    // SAFETY: plain termios calls on a descriptor we own for this scope.
-    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
-        return None;
-    }
-    let mut raw = saved;
-    unsafe { libc::cfmakeraw(&mut raw) };
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) };
-
-    let mut reply = Vec::new();
-    if tty.write_all(request).and_then(|_| tty.flush()).is_ok() {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd.
-            if unsafe { libc::poll(&mut pfd, 1, left.as_millis().max(1) as i32) } <= 0 {
-                break;
-            }
-            let mut buf = [0u8; 256];
-            let Ok(n) = tty.read(&mut buf) else { break };
-            reply.extend_from_slice(&buf[..n]);
-            let da1 = reply
-                .windows(3)
-                .rposition(|w| w == b"\x1b[?")
-                .is_some_and(|at| reply[at..].contains(&b'c'));
-            if da1 {
-                break;
-            }
-        }
-    }
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
-    Some(String::from_utf8_lossy(&reply).into_owned())
-}
-
-/// Reads `rgb:RRRR/GGGG/BBBB` right after `prefix`.
-fn parse_rgb(reply: &str, prefix: &str) -> Option<Rgb> {
-    let rest = &reply[reply.find(prefix)? + prefix.len()..];
-    let end = rest.find(['\x1b', '\x07']).unwrap_or(rest.len());
-    let mut parts = rest[..end].split('/');
-    let mut channel = || {
-        let hex = parts.next()?;
-        let v = u32::from_str_radix(hex, 16).ok()?;
-        let max = (1u32 << (4 * hex.len().min(4) as u32)) - 1;
-        Some((v * 255 / max.max(1)) as u8)
-    };
-    Some((channel()?, channel()?, channel()?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rgb(color: Option<Color>) -> Rgb {
+        match color {
+            Some(Color::Rgb(r, g, b)) => (r, g, b),
+            other => panic!("not an RGB color: {other:?}"),
+        }
+    }
 
     #[test]
     fn selection_keeps_text_readable() {
         let themes = [
             ((205, 214, 244), (30, 30, 46)),
             ((40, 40, 40), (255, 255, 255)),
+            ((237, 237, 237), (0, 0, 0)),
+        ];
+        // Blues the theme names, none, and bright cursors that take the accent.
+        let accents = [
+            (None, Some((137, 180, 250))),
+            (None, Some((0, 0, 200))),
+            (None, None),
+            (Some((255, 204, 0)), None),
+            (Some((80, 250, 123)), None),
         ];
         for (fg, bg) in themes {
-            for blue in [Some((137, 180, 250)), Some((0, 0, 200)), None] {
-                let t = Theme::new(Some(Colors { fg, bg }), blue, true);
-                let Some(Color::Rgb(r, g, b)) = t.sel.bg else {
-                    panic!("no selection color");
+            for (cursor, blue) in accents {
+                let colors = Colors {
+                    fg,
+                    bg,
+                    cursor,
+                    blue,
                 };
-                assert!(contrast((r, g, b), fg) >= 4.5, "{fg:?} on {bg:?}, {blue:?}");
+                let sel = rgb(Theme::detect(Some(colors), true).sel.bg);
+                assert!(contrast(sel, fg) >= 4.5, "{colors:?}");
             }
         }
     }
 
     #[test]
-    fn parses_palette_reply() {
-        let reply = "\x1b]4;4;rgb:8989/b4b4/fafa\x1b\\\x1b[?62c";
-        assert_eq!(parse_rgb(reply, "]4;4;rgb:"), Some((137, 180, 250)));
+    fn the_cursor_is_the_accent_only_when_it_is_a_color() {
+        let accent = |cursor| {
+            let colors = Colors {
+                fg: (237, 237, 237),
+                bg: (0, 0, 0),
+                cursor,
+                blue: Some((82, 168, 255)),
+            };
+            Theme::detect(Some(colors), true).accent.fg
+        };
+        assert_eq!(accent(Some((255, 153, 7))), Some(Color::Rgb(255, 153, 7)));
+        assert_eq!(
+            accent(Some((237, 237, 237))),
+            Some(Color::Blue),
+            "text color"
+        );
+        assert_eq!(accent(Some((150, 160, 170))), Some(Color::Blue), "a gray");
+        assert_eq!(
+            accent(Some((0, 0, 255))),
+            Some(Color::Blue),
+            "unreadable on black"
+        );
+        assert_eq!(accent(None), Some(Color::Blue));
+    }
+
+    #[test]
+    fn surfaces_show_on_black_and_white() {
+        for (fg, bg) in [((237, 237, 237), (0, 0, 0)), ((0, 0, 0), (255, 255, 255))] {
+            let colors = Colors {
+                fg,
+                bg,
+                cursor: None,
+                blue: None,
+            };
+            let t = Theme::detect(Some(colors), true);
+            let (chrome, soft) = (rgb(t.chrome.bg), rgb(t.soft.bg));
+            assert!(contrast(chrome, bg) >= 1.15, "{chrome:?} on {bg:?}");
+            assert!(contrast(soft, chrome) >= 1.15, "{soft:?} on {chrome:?}");
+        }
     }
 }

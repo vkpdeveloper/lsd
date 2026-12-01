@@ -225,12 +225,16 @@ pub const TMUX_HINT: &str = "lsd: tmux is blocking images. Add `set -g allow-pas
 
 pub type Rgb = (u8, u8, u8);
 
-/// The terminal's actual foreground and background, so the UI can derive
-/// surfaces (sidebar, selection, bars) that match any theme.
+/// The terminal's actual colors, so the UI can derive surfaces (sidebar,
+/// selection, bars) and an accent that match any theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub fg: Rgb,
     pub bg: Rgb,
+    /// The cursor color (OSC 12), when the terminal says.
+    pub cursor: Option<Rgb>,
+    /// The theme's ANSI blue (OSC 4), when the terminal says.
+    pub blue: Option<Rgb>,
 }
 
 impl Colors {
@@ -262,24 +266,35 @@ pub struct Answers {
     pub kitty_keys: bool,
 }
 
-/// Asks the terminal for its colors with OSC 10/11, and whether it speaks the
-/// kitty keyboard protocol, using a DA1 request as a sentinel so terminals
-/// that ignore the questions answer right away. Must be called before
-/// anything else reads stdin. Colors are None if the terminal does not
-/// answer within `timeout`.
+/// Asks the terminal for its text, background and cursor colors (OSC 10, 11
+/// and 12) and its blue (OSC 4), and whether it speaks the kitty keyboard
+/// protocol, in one round trip. A DA1 request goes last as a sentinel, so
+/// terminals that ignore the questions answer right away. Must be called
+/// before anything else reads stdin. Colors are None if the terminal does not
+/// tell its text and background within `timeout`.
 pub fn ask(timeout: Duration) -> Answers {
-    let Some(reply) = query_tty(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[c", timeout) else {
+    let request = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;4;?\x1b\\\x1b[?u\x1b[c";
+    let Some(reply) = query_tty(request, timeout) else {
         return Answers {
             colors: None,
             kitty_keys: false,
         };
     };
-    let fg = parse_osc_color(&reply, "10;");
-    let bg = parse_osc_color(&reply, "11;");
     Answers {
-        colors: fg.zip(bg).map(|(fg, bg)| Colors { fg, bg }),
+        colors: parse_colors(&reply),
         kitty_keys: kitty_keys(&reply),
     }
+}
+
+fn parse_colors(reply: &str) -> Option<Colors> {
+    let fg = parse_osc_color(reply, "10;")?;
+    let bg = parse_osc_color(reply, "11;")?;
+    Some(Colors {
+        fg,
+        bg,
+        cursor: parse_osc_color(reply, "12;"),
+        blue: parse_osc_color(reply, "4;4;"),
+    })
 }
 
 /// Whether `reply` answers `CSI ? u` with the flags in use: `CSI ? flags u`.
@@ -363,18 +378,19 @@ fn da1_done(reply: &[u8]) -> bool {
     reply[start..].contains(&b'c')
 }
 
-/// Finds `ESC ] 1x ; rgb:RRRR/GGGG/BBBB` in a reply.
+/// Finds `ESC ] <code> rgb:RRRR/GGGG/BBBB` in a reply, where `code` is like
+/// `11;` or `4;4;`.
 fn parse_osc_color(reply: &str, code: &str) -> Option<Rgb> {
     let at = reply.find(&format!("]{code}rgb:"))? + code.len() + 5;
     let rest = &reply[at..];
     let end = rest.find(['\x1b', '\x07']).unwrap_or(rest.len());
     let mut parts = rest[..end].split('/');
     let mut channel = || {
-        let hex = parts.next()?;
+        let hex = parts.next().filter(|h| (1..=4).contains(&h.len()))?;
         let v = u32::from_str_radix(hex, 16).ok()?;
         // Scale 1 to 4 hex digits down to 8 bits.
         let max = (1u32 << (4 * hex.len() as u32)) - 1;
-        Some((v * 255 / max.max(1)) as u8)
+        Some((v * 255 / max) as u8)
     };
     Some((channel()?, channel()?, channel()?))
 }
@@ -389,6 +405,17 @@ mod tests {
         assert_eq!(parse_osc_color(reply, "10;"), Some((255, 255, 255)));
         assert_eq!(parse_osc_color(reply, "11;"), Some((30, 30, 46)));
         assert!(da1_done(reply.as_bytes()));
+        let colors = parse_colors(reply).unwrap();
+        assert_eq!((colors.cursor, colors.blue), (None, None));
+
+        // Every answer, the cursor and palette in short and long forms.
+        let reply = "\x1b]10;rgb:ed/ed/ed\x1b\\\x1b]11;rgb:0/0/0\x1b\\\x1b]12;rgb:ffff/9999/0707\x1b\\\x1b]4;4;rgb:5252/a8a8/ffff\x1b\\\x1b[?62c";
+        let colors = parse_colors(reply).unwrap();
+        assert_eq!(colors.fg, (237, 237, 237));
+        assert_eq!(colors.cursor, Some((255, 153, 7)));
+        assert_eq!(colors.blue, Some((82, 168, 255)));
+        // Without a background there is nothing to mix surfaces from.
+        assert_eq!(parse_colors("\x1b]10;rgb:ff/ff/ff\x07\x1b[?62c"), None);
     }
 
     #[test]

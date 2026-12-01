@@ -32,7 +32,8 @@ files with real thumbnails, like `ls`.
   the files or the preview. Press `zm` to turn it off and select text instead.
 - Git aware: changed files are marked, and the preview pane shows a changed
   file's diff.
-- Matches your terminal's colors on its own, light or dark.
+- Matches your terminal's colors on its own, light or dark. The accent is
+  your cursor color when it is a color, else your theme's blue.
 - PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.

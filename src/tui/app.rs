@@ -241,6 +241,8 @@ pub struct App {
     pub mouse: bool,
     pub sidebar: bool,
     pub favorites: Vec<Place>,
+    /// Folders visited lately that are not favorites or locations.
+    pub recent: Vec<Place>,
     pub locations: Vec<Place>,
     pub free: Option<u64>,
     pub hits: Vec<(Rect, Hit)>,
@@ -287,6 +289,14 @@ impl App {
             p.path = std::fs::canonicalize(&p.path).unwrap_or(p.path);
             p
         };
+        let favorites: Vec<Place> = places::favorites().into_iter().map(canon).collect();
+        let locations: Vec<Place> = places::locations().into_iter().map(canon).collect();
+        let recent = places::recent(|dir| {
+            favorites
+                .iter()
+                .chain(&locations)
+                .any(|place| place.path == dir)
+        });
         let mut app = App {
             cwd: PathBuf::new(),
             list: Rc::new(Listing::empty(sort)),
@@ -318,8 +328,9 @@ impl App {
             text_top: (PathBuf::new(), 0),
             mouse: true,
             sidebar: true,
-            favorites: places::favorites().into_iter().map(canon).collect(),
-            locations: places::locations().into_iter().map(canon).collect(),
+            favorites,
+            recent,
+            locations,
             free: None,
             hits: Vec::new(),
             grid_cols: 1,
@@ -345,6 +356,14 @@ impl App {
         }
         app.enter(start);
         app
+    }
+
+    /// The sidebar's places in the order it shows them.
+    pub fn places(&self) -> impl Iterator<Item = &Place> {
+        self.favorites
+            .iter()
+            .chain(&self.recent)
+            .chain(&self.locations)
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -608,6 +627,14 @@ impl App {
     pub(super) fn enter(&mut self, path: PathBuf) {
         if let Some(name) = self.current().map(|e| e.name.clone()) {
             self.memory.insert(self.cwd.clone(), name);
+        }
+        let place = self
+            .favorites
+            .iter()
+            .chain(&self.locations)
+            .any(|p| p.path == path);
+        if !place && !self.arc.inside(&path) {
+            places::visit(&mut self.recent, &path);
         }
         self.cwd = path;
         self.sizes.leave();

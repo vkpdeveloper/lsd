@@ -1,7 +1,7 @@
-//! The window: toolbar, sidebar, path bar, key hints, help, and the helpers
-//! every view uses to put text and pictures into the buffer.
+//! The window: top bar, sidebar, key hints, help, and the helpers every view
+//! uses to put text and pictures into the buffer.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ratatui::buffer::Buffer;
@@ -38,7 +38,7 @@ pub struct Ctx<'a> {
     pub settled: bool,
 }
 
-const SIDEBAR_W: u16 = 20;
+const SIDEBAR_W: u16 = 22;
 
 pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     app.hits.clear();
@@ -72,43 +72,50 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
     }
 
+    // The top bar, the tabs row when there are tabs, the body, and the
+    // footer on the last row.
     let top = Rect { height: 1, ..area };
-    let path = Rect {
-        y: area.bottom() - 2,
-        height: 1,
-        ..area
-    };
     let hints_row = Rect {
         y: area.bottom() - 1,
         height: 1,
         ..area
     };
+    let tabs_h = u16::from(app.tabs.len() > 1);
     let mut body = Rect {
-        y: area.y + 1,
-        height: area.height - 3,
+        y: area.y + 1 + tabs_h,
+        height: area.height - 2 - tabs_h,
         ..area
     };
-    toolbar(buf, top, app, cx);
-    if app.tabs.len() > 1 {
-        tabs::draw(buf, Rect { height: 1, ..body }, app, cx.th);
-        body.y += 1;
-        body.height -= 1;
-    }
-
     // With the keys in it, the sidebar shows even when hidden or a bit narrow.
-    let focused = matches!(app.mode, Mode::Sidebar(_)) && body.width >= SIDEBAR_W * 2;
-    if (app.sidebar && body.width >= 72) || focused {
-        sidebar(
-            buf,
-            Rect {
-                width: SIDEBAR_W,
-                ..body
-            },
-            app,
-            cx,
-        );
+    let focused = matches!(app.mode, Mode::Sidebar(_)) && area.width >= SIDEBAR_W * 2;
+    let side = ((app.sidebar && area.width >= 72) || focused).then(|| {
         body.x += SIDEBAR_W;
         body.width -= SIDEBAR_W;
+        // One surface from the top bar down to the footer.
+        let side = Rect {
+            width: SIDEBAR_W,
+            height: body.bottom() - area.y,
+            ..area
+        };
+        fill(buf, side, cx.th.chrome);
+        side
+    });
+    toolbar(buf, top, body.x, app, cx);
+    if tabs_h > 0 {
+        let row = Rect {
+            y: area.y + 1,
+            height: 1,
+            ..body
+        };
+        tabs::draw(buf, row, app, cx.th);
+    }
+    if let Some(side) = side {
+        let side = Rect {
+            y: body.y,
+            height: body.height,
+            ..side
+        };
+        sidebar(buf, side, app, cx);
     }
     let pane = (app.preview && matches!(app.view, View::Icons | View::List) && body.width >= 64)
         .then(|| {
@@ -151,7 +158,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     if let Some(pane) = pane {
         views::pane(buf, pane, app, cx);
     }
-    path_bar(buf, path, app, cx);
     hints(buf, hints_row, app, cx);
     if matches!(app.mode, Mode::Help) {
         help(buf, area, HELP, cx.th);
@@ -163,81 +169,189 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
 }
 
-fn toolbar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
+/// Columns between the parts of the top bar.
+const GAP: u16 = 3;
+const FILTER_W: u16 = 12;
+const SEP: &str = "  ›  ";
+
+/// The top bar: back and forward over the sidebar, then the breadcrumb and
+/// the git branch from `start`, and the view switch and filter on the right.
+/// As it narrows, the views shorten to letters, then the branch goes, then
+/// the filter unless it is in use, then the views. Parent folders give way
+/// to `…` all along.
+fn toolbar(buf: &mut Buffer, area: Rect, start: u16, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
     let y = area.y;
-    let mut x = area.x + 2;
-    let nav = |on: bool| if on { Style::new() } else { th.faint };
+    let x = area.x + 2;
+    let nav = |on: bool| if on { th.dim } else { th.faint };
     text(buf, x, y, "‹", 1, nav(!app.back.is_empty()));
+    text(buf, x + 2, y, "›", 1, nav(!app.fwd.is_empty()));
     app.hits.push((Rect::new(x - 1, y, 3, 1), Hit::Back));
-    x += 3;
-    text(buf, x, y, "›", 1, nav(!app.fwd.is_empty()));
-    app.hits.push((Rect::new(x - 1, y, 3, 1), Hit::Forward));
-    x += 4;
+    app.hits.push((Rect::new(x + 2, y, 3, 1), Hit::Forward));
+    let start = (start + 2).max(x + 6);
 
-    // Right side first, so the title takes what is left.
-    let mut right = area.right() - 1;
-    let filtering = matches!(app.mode, Mode::Filter);
-    let full: u16 = View::ALL.iter().map(|v| v.label().len() as u16 + 2).sum();
-    let room = right.saturating_sub(x + 12);
-    let show_filter = filtering || !app.filter.is_empty() || room >= full + 22;
-    if show_filter {
-        let w = 18.min(room);
-        right -= w;
-        filter_field(buf, Rect::new(right, y, w, 1), app, th);
-        app.hits.push((Rect::new(right, y, w, 1), Hit::Filter));
-        right = right.saturating_sub(2);
+    let crumbs = crumbs(app);
+    let current = crumbs.last().map_or(0, |(name, _)| fmt::width(name)) as u16;
+    let collapsed = if crumbs.len() > 1 {
+        1 + fmt::width(SEP) as u16
+    } else {
+        0
+    };
+    let branch = cx
+        .git
+        .as_deref()
+        .and_then(git::branch)
+        .map(|b| match cx.icons {
+            Icons::Nerd => format!("\u{e0a0} {b}"),
+            _ => b,
+        });
+    let branch_w = branch.as_deref().map_or(0, |b| GAP + fmt::width(b) as u16);
+    let right = area.right().saturating_sub(2);
+    let room = right.saturating_sub(start);
+
+    let filter_on = matches!(app.mode, Mode::Filter) || !app.filter.is_empty();
+    let views_w = |short: bool| -> u16 {
+        View::ALL
+            .iter()
+            .map(|v| if short { 3 } else { v.label().len() as u16 + 2 })
+            .sum()
+    };
+    // The breadcrumb at its shortest keeps a dozen columns of the current
+    // folder, or all of it beside the branch.
+    let width = |views: Option<bool>, filter: bool, branch: bool| {
+        let left = if branch {
+            collapsed + current + branch_w
+        } else {
+            collapsed + current.min(12)
+        };
+        let right = match (views, filter) {
+            (Some(short), true) => views_w(short) + GAP + FILTER_W,
+            (Some(short), false) => views_w(short),
+            (None, true) => FILTER_W,
+            (None, false) => 0,
+        };
+        left + GAP + right
+    };
+    let (views, filter, show_branch) = [
+        (Some(false), true, true),
+        (Some(true), true, true),
+        (Some(true), true, false),
+        (Some(true), false, false),
+        (None, false, false),
+    ]
+    .into_iter()
+    .map(|(views, filter, b)| (views, filter || filter_on, b && branch.is_some()))
+    .find(|&(views, filter, b)| width(views, filter, b) <= room)
+    .unwrap_or((None, filter_on, false));
+
+    let mut end = right;
+    if filter {
+        end = end.saturating_sub(FILTER_W);
+        let field = Rect::new(end, y, FILTER_W, 1);
+        filter_field(buf, field, app, th);
+        app.hits.push((field, Hit::Filter));
+        end = end.saturating_sub(GAP);
     }
-    let short = right.saturating_sub(x + 12) < full;
-    let labels: Vec<String> = View::ALL
-        .iter()
-        .map(|v| {
-            let label = if short { &v.label()[..1] } else { v.label() };
-            format!(" {label} ")
-        })
-        .collect();
-    let switch_w: u16 = labels.iter().map(|l| l.len() as u16).sum();
-    if right >= x + switch_w {
-        let mut sx = right - switch_w;
-        right = sx;
-        for (view, label) in View::ALL.iter().zip(&labels) {
+    if let Some(short) = views {
+        let mut sx = end.saturating_sub(views_w(short));
+        end = sx;
+        for view in View::ALL {
+            let label = if short {
+                &view.label()[..1]
+            } else {
+                view.label()
+            };
+            let label = format!(" {label} ");
             let w = label.len() as u16;
-            let style = if *view == app.view {
-                th.accent.add_modifier(Modifier::BOLD)
+            let style = if view == app.view {
+                th.soft.add_modifier(Modifier::BOLD)
             } else {
                 th.dim
             };
-            text(buf, sx, y, label, w, style);
-            app.hits.push((Rect::new(sx, y, w, 1), Hit::View(*view)));
+            text(buf, sx, y, &label, w, style);
+            app.hits.push((Rect::new(sx, y, w, 1), Hit::View(view)));
             sx += w;
         }
     }
+    let end = end.saturating_sub(GAP);
 
-    let title = display_name(app, &app.cwd);
-    let max = right.saturating_sub(x + 2);
-    text(
-        buf,
-        x,
-        y,
-        &fmt::ellipsize_end(&title, max as usize),
-        max,
-        Style::new().add_modifier(Modifier::BOLD),
-    );
+    let branch = branch.filter(|_| show_branch);
+    let crumbs_end = end.saturating_sub(if branch.is_some() { branch_w } else { 0 });
+    let x = breadcrumb(buf, start, y, crumbs_end, &crumbs, app, th);
+    if let Some(branch) = branch {
+        text(buf, x + GAP, y, &branch, fmt::width(&branch) as u16, th.dim);
+    }
+}
+
+/// Every folder from the root down to the current one, with its name.
+fn crumbs(app: &App) -> Vec<(String, PathBuf)> {
+    let mut crumbs = Vec::new();
+    let mut dir = Some(app.cwd.clone());
+    while let Some(d) = dir {
+        dir = app.arc.up(&d).map(|(up, _)| up);
+        crumbs.push((display_name(app, &d), d));
+    }
+    crumbs.reverse();
+    crumbs
+}
+
+/// Draws `crumbs` from `x` up to `end`, leaving out folders from the left
+/// with `…` when they do not fit. Returns the column after the last.
+fn breadcrumb(
+    buf: &mut Buffer,
+    mut x: u16,
+    y: u16,
+    end: u16,
+    crumbs: &[(String, PathBuf)],
+    app: &mut App,
+    th: &Theme,
+) -> u16 {
+    let sep = fmt::width(SEP);
+    let room = end.saturating_sub(x) as usize;
+    // Columns from crumb `first` on, with the `…` when there are any before.
+    let width = |first: usize| {
+        let names: usize = crumbs[first..].iter().map(|(n, _)| fmt::width(n)).sum();
+        let before = if first > 0 { 1 + sep } else { 0 };
+        before + names + sep * (crumbs.len() - first - 1)
+    };
+    let mut first = 0;
+    while first + 1 < crumbs.len() && width(first) > room {
+        first += 1;
+    }
+    if first > 0 {
+        // Goes to the nearest folder it stands for.
+        app.hits
+            .push((Rect::new(x, y, 1, 1), Hit::Go(crumbs[first - 1].1.clone())));
+        x = text(buf, x, y, "…", 1, th.dim);
+        x = text(buf, x, y, SEP, sep as u16, th.faint);
+    }
+    let last = crumbs.len() - 1;
+    for (i, (name, path)) in crumbs.iter().enumerate().skip(first) {
+        let name = fmt::ellipsize_end(name, end.saturating_sub(x) as usize);
+        let w = fmt::width(&name) as u16;
+        let style = if i == last {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            th.dim
+        };
+        text(buf, x, y, &name, w, style);
+        app.hits
+            .push((Rect::new(x, y, w, 1), Hit::Go(path.clone())));
+        x += w;
+        if i != last {
+            x = text(buf, x, y, SEP, sep as u16, th.faint);
+        }
+    }
+    x
 }
 
 fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
     let filtering = matches!(app.mode, Mode::Filter);
-    let x = text(
-        buf,
-        area.x,
-        area.y,
-        "/ ",
-        2,
-        if filtering { th.accent } else { th.dim },
-    );
+    let slash = if filtering { th.accent } else { th.faint };
+    text(buf, area.x, area.y, "/", 1, slash);
     let inner = Rect {
-        x,
-        width: area.right().saturating_sub(x),
+        x: area.x + 3,
+        width: area.width.saturating_sub(3),
         ..area
     };
     if app.filter.is_empty() && !filtering {
@@ -249,9 +363,10 @@ fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
     edit_line(buf, inner, &chars, chars.len(), filtering, style);
 }
 
+/// Favorites, Recent and Locations on the sidebar's surface. The place you
+/// are in has an accent edge; the one picked with `gs` has the selection.
 fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
-    vline(buf, area.right() - 1, area, th.faint);
     enum Row {
         Title(&'static str),
         Place(usize),
@@ -261,21 +376,19 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let mut i = 0;
     for (title, n) in [
         ("Favorites", app.favorites.len()),
+        ("Recent", app.recent.len()),
         ("Locations", app.locations.len()),
     ] {
         if n > 0 {
+            if !rows.is_empty() {
+                rows.push(Row::Gap);
+            }
             rows.push(Row::Title(title));
             rows.extend((i..i + n).map(Row::Place));
-            rows.push(Row::Gap);
             i += n;
         }
     }
-    let places: Vec<Place> = app
-        .favorites
-        .iter()
-        .chain(&app.locations)
-        .cloned()
-        .collect();
+    let places: Vec<Place> = app.places().cloned().collect();
     let picked = match app.mode {
         Mode::Sidebar(at) => Some(at),
         _ => None,
@@ -291,7 +404,7 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     for (y, row) in (area.y + 1..area.bottom()).zip(rows.iter().skip(skip)) {
         let (i, place) = match row {
             Row::Title(title) => {
-                text(buf, area.x + 2, y, title, area.width - 3, th.dim);
+                text(buf, area.x + 3, y, title, area.width - 4, th.dim);
                 continue;
             }
             Row::Place(i) => (*i, &places[*i]),
@@ -299,20 +412,23 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         };
         let row = Rect::new(area.x + 1, y, area.width - 2, 1);
         let here = place.path == app.cwd;
-        let bold = if here {
-            Modifier::BOLD
-        } else {
-            Modifier::empty()
-        };
         let (glyph, name_style) = if picked == Some(i) {
             fill(buf, row, th.sel);
+            let bold = if here {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            };
             (th.sel, th.sel.add_modifier(bold))
         } else if here {
-            (th.accent, th.accent.add_modifier(bold))
+            (th.accent, th.accent.add_modifier(Modifier::BOLD))
         } else {
             (th.dim, Style::new())
         };
-        let mut x = row.x + 1;
+        if here {
+            text(buf, row.x, y, "▎", 1, th.accent);
+        }
+        let mut x = row.x + 2;
         if cx.icons == Icons::Nerd {
             text(buf, x, y, place_glyph(place.kind), 1, glyph);
             x += 2;
@@ -335,6 +451,7 @@ fn place_glyph(kind: PlaceKind) -> &'static str {
         PlaceKind::Movies => "\u{f03d}",
         PlaceKind::Root | PlaceKind::Volume => "\u{f0a0}",
         PlaceKind::Trash => "\u{f1f8}",
+        PlaceKind::Folder => "\u{f07b}",
     }
 }
 
@@ -363,76 +480,6 @@ pub fn display_name(app: &App, path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
-
-fn path_bar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
-    let th = cx.th;
-    let y = area.y;
-
-    let n = app.visible.len();
-    let mut status = if app.is_loading() && n == 0 {
-        "Loading".to_string()
-    } else if !app.marks.is_empty() {
-        format!("{} of {n} selected", app.marks.len())
-    } else if n == 1 {
-        "1 item".to_string()
-    } else {
-        format!("{n} items")
-    };
-    if let Some(free) = app.free {
-        status.push_str(&format!(", {} available", fmt::size(free)));
-    }
-    let sw = fmt::width(&status) as u16;
-    let mut status_x = area.right().saturating_sub(sw + 2);
-    text(buf, status_x, y, &status, sw, th.dim);
-    if let Some(branch) = cx.git.as_deref().and_then(git::branch) {
-        let branch = match cx.icons {
-            Icons::Nerd => format!("\u{e0a0} {branch}"),
-            _ => branch,
-        };
-        let bw = fmt::width(&branch) as u16;
-        // Only when the path keeps some room.
-        if status_x > area.x + bw + 24 {
-            status_x -= bw + 3;
-            text(buf, status_x, y, &branch, bw, Style::new());
-        }
-    }
-
-    let mut crumbs = Vec::new();
-    let mut p = Some(app.cwd.clone());
-    while let Some(dir) = p {
-        p = app.arc.up(&dir).map(|(up, _)| up);
-        crumbs.push((display_name(app, &dir), dir));
-    }
-    crumbs.reverse();
-    let sep = " › ";
-    let room = status_x.saturating_sub(area.x + 4) as usize;
-    let width = |cs: &[(String, std::path::PathBuf)]| {
-        cs.iter().map(|(n, _)| fmt::width(n) + 3).sum::<usize>()
-    };
-    let mut start = 0;
-    while start + 1 < crumbs.len() && width(&crumbs[start..]) + 4 > room {
-        start += 1;
-    }
-    let mut x = area.x + 2;
-    if start > 0 {
-        x = text(buf, x, y, "…", 1, th.dim);
-        x = text(buf, x, y, sep, 3, th.faint);
-    }
-    let last = crumbs.len() - 1;
-    for (i, (name, path)) in crumbs.iter().enumerate().skip(start) {
-        let max = (area.x + 2 + room as u16).saturating_sub(x);
-        let name = fmt::ellipsize_end(name, max as usize);
-        let w = fmt::width(&name) as u16;
-        let style = if i == last { Style::new() } else { th.dim };
-        text(buf, x, y, &name, w, style);
-        app.hits
-            .push((Rect::new(x, y, w, 1), Hit::Go(path.clone())));
-        x += w;
-        if i != last {
-            x = text(buf, x, y, sep, 3, th.faint);
-        }
-    }
 }
 
 fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {

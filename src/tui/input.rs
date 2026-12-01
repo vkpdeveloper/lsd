@@ -490,8 +490,8 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (Some('g'), Char('D'), _) => git::focus(app, true),
         (Some('g'), Char('s'), _) => {
             // Starting at the place you're in, else the first.
-            let mut places = app.favorites.iter().chain(&app.locations);
-            app.mode = Mode::Sidebar(places.position(|p| p.path == app.cwd).unwrap_or(0));
+            let here = app.places().position(|p| p.path == app.cwd);
+            app.mode = Mode::Sidebar(here.unwrap_or(0));
         }
         (None, Backspace, _) | (None, Char('-'), false) => {
             for _ in 0..times {
@@ -776,14 +776,14 @@ fn sidebar(app: &mut App, k: KeyEvent) {
     let Mode::Sidebar(at) = app.mode else {
         return;
     };
-    let last = (app.favorites.len() + app.locations.len()).saturating_sub(1);
+    let last = app.places().count().saturating_sub(1);
     match k.code {
         KeyCode::Down | KeyCode::Char('j') => app.mode = Mode::Sidebar((at + 1).min(last)),
         KeyCode::Up | KeyCode::Char('k') => app.mode = Mode::Sidebar(at.saturating_sub(1)),
         KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
             app.mode = Mode::Normal;
-            let place = app.favorites.iter().chain(&app.locations).nth(at);
-            if let Some(path) = place.map(|p| p.path.clone()) {
+            let path = app.places().nth(at).map(|p| p.path.clone());
+            if let Some(path) = path {
                 app.go(path);
             }
         }
@@ -1189,14 +1189,25 @@ mod tests {
             kind: PlaceKind::Home,
         };
         app.favorites = vec![place("one"), place("two")];
+        app.recent.clear();
         app.locations = vec![place("three")];
+        // Favorites, then Recent with /four, then Locations.
+        app.go(PathBuf::from("/four"));
         press(&mut app, "gsjjj<CR>");
         assert_eq!(app.cwd, Path::new("/three"), "stops at the last place");
         assert!(matches!(app.mode, Mode::Normal));
         press(&mut app, "gsk<Esc>");
         assert_eq!(app.cwd, Path::new("/three"), "Esc leaves without going");
         press(&mut app, "gskl");
-        assert_eq!(app.cwd, Path::new("/two"), "starts at the place you're in");
+        assert_eq!(app.cwd, Path::new("/four"), "starts at the place you're in");
+        press(&mut app, "gsk<CR>");
+        assert_eq!(app.cwd, Path::new("/two"));
+        let recent: Vec<_> = app.recent.iter().map(|p| p.path.as_path()).collect();
+        assert_eq!(
+            recent,
+            [Path::new("/four")],
+            "places are not recent folders"
+        );
     }
 
     #[test]

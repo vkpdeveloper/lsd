@@ -34,6 +34,8 @@ files with real thumbnails, like `ls`.
   file's diff.
 - Matches your terminal's colors on its own, light or dark. The accent is
   your cursor color when it is a color, else your theme's blue.
+- A sidebar like Finder's: favorites, the last five folders you visited
+  (kept in `~/.local/state/lsd/recent`), and disks.
 - PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.
@@ -168,11 +170,12 @@ list inside lsd.
 | `Q` | Quit, and leave your shell where it was. See [Shell setup](#shell-setup) |
 
 The mouse works too. Click to select, double click to open, and click the
-toolbar, sidebar, path and prompts. Shift-click or Ctrl-click marks. Right
-click opens a menu for the item, or for the folder on empty space. The wheel
-scrolls whatever is under it, the files or the preview.
+top bar, any folder in its path, the sidebar and prompts. Shift-click or
+Ctrl-click marks. Right click opens a menu for the item, or for the folder
+on empty space. The wheel scrolls whatever is under it, the files or the
+preview.
 
-With two or more tabs, a tab bar shows under the toolbar. Click a tab to
+With two or more tabs, a tab bar shows under the top bar. Click a tab to
 show it, or its `×` to close it. A middle click on a folder opens it in a new
 tab. Each tab keeps its own folder, history, view, sort and filter, and the
 clipboard is shared, so you can copy in one tab and paste in another. With the
@@ -264,11 +267,11 @@ Diffs longer than 20,000 lines show their first 20,000. Plain `lsd` and
 
 `Enter` or `l` on an archive goes inside it, like a folder: `.zip`, `.tar`,
 `.tar.gz` (`.tgz`), `.tar.bz2` (`.tbz2`), `.tar.xz` (`.txz`) and `.tar.zst`
-(`.tzst`). The path bar shows the archive as part of the path, every view,
-preview and Quick Look works inside, and `yy` copies items out to paste with
-`p` in another folder. Nothing inside can be renamed, deleted, cut or added
-to. Going up from the top of the archive takes you back to its folder. `gx`
-still opens the archive in its usual app.
+(`.tzst`). The path in the top bar shows the archive as part of the path,
+every view, preview and Quick Look works inside, and `yy` copies items out
+to paste with `p` in another folder. Nothing inside can be renamed,
+deleted, cut or added to. Going up from the top of the archive takes you
+back to its folder. `gx` still opens the archive in its usual app.
 
 To go inside, lsd unpacks the archive in the background into its cache
 folder, and shows how far it got at the bottom. It keeps 2 GB of these and

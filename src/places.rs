@@ -1,5 +1,6 @@
-//! Sidebar places: Favorites and Locations, like Finder's sidebar. Everything
-//! here is a few syscalls and small file reads, with no processes spawned.
+//! Sidebar places: Favorites, Recent and Locations, like Finder's sidebar.
+//! Everything here is a few syscalls and small file reads, with no processes
+//! spawned.
 
 use std::ffi::CString;
 use std::fs;
@@ -22,6 +23,8 @@ pub enum PlaceKind {
     Root,
     Volume,
     Trash,
+    /// A recent folder.
+    Folder,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +73,97 @@ pub fn locations() -> Vec<Place> {
         });
     }
     places
+}
+
+/// How many recent folders the sidebar keeps.
+const RECENT: usize = 5;
+
+/// Folders visited in earlier runs that still exist, most recent first,
+/// leaving out the ones `shown` says the sidebar lists already.
+pub fn recent(shown: impl Fn(&Path) -> bool) -> Vec<Place> {
+    let text = recent_file()
+        .and_then(|file| fs::read(file).ok())
+        .unwrap_or_default();
+    first_few(lines(&text), |dir| !shown(dir) && dir.is_dir())
+        .into_iter()
+        .map(folder)
+        .collect()
+}
+
+/// Puts `dir` first among the `recent` folders and saves them for next time.
+pub fn visit(recent: &mut Vec<Place>, dir: &Path) {
+    if recent.first().is_some_and(|place| place.path == dir) {
+        return;
+    }
+    let paths = recent.iter().map(|place| place.path.clone());
+    *recent = first_few(std::iter::once(dir.to_path_buf()).chain(paths), |_| true)
+        .into_iter()
+        .map(folder)
+        .collect();
+    let Some(file) = recent_file() else {
+        return;
+    };
+    let dir = dir.to_path_buf();
+    // Off this thread, so a slow disk never holds up going to a folder. The
+    // file is read again to keep what other windows saved, and a failure
+    // only costs the list.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let text = fs::read(&file).unwrap_or_default();
+        let paths = first_few(std::iter::once(dir).chain(lines(&text)), |_| true);
+        let mut out = Vec::new();
+        for path in paths {
+            out.extend_from_slice(path.as_os_str().as_bytes());
+            out.push(b'\n');
+        }
+        // Renamed into place, so quitting mid-write never leaves half a list.
+        let tmp = file.with_extension(std::process::id().to_string());
+        let _ = file.parent().map(fs::create_dir_all);
+        if fs::write(&tmp, out).is_ok() {
+            let _ = fs::rename(&tmp, &file);
+        }
+    });
+}
+
+/// `$XDG_STATE_HOME/lsd/recent`, else `~/.local/state/lsd/recent`.
+fn recent_file() -> Option<PathBuf> {
+    // Tests build many browsers, and must leave the real list alone.
+    if cfg!(test) {
+        return None;
+    }
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home_dir().map(|home| home.join(".local/state")))?;
+    Some(state.join("lsd/recent"))
+}
+
+/// The absolute paths in a list saved by `visit`, one per line.
+fn lines(text: &[u8]) -> impl Iterator<Item = PathBuf> {
+    text.split(|&b| b == b'\n')
+        .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+        .filter(|path| path.is_absolute())
+}
+
+/// The first few of `paths` that `keep` accepts, each once.
+fn first_few(paths: impl Iterator<Item = PathBuf>, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if out.len() == RECENT {
+            break;
+        }
+        if !out.contains(&path) && keep(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn folder(path: PathBuf) -> Place {
+    Place {
+        name: file_name(&path),
+        path,
+        kind: PlaceKind::Folder,
+    }
 }
 
 /// Free bytes on the volume holding `path`, as available to this user.
@@ -314,6 +408,27 @@ fn trash_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paths(places: &[Place]) -> Vec<&str> {
+        places.iter().map(|p| p.path.to_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn recent_folders_go_first_once_and_five_at_most() {
+        let mut recent = Vec::new();
+        for dir in ["/a", "/b", "/c", "/b", "/d", "/e", "/f", "/f"] {
+            visit(&mut recent, Path::new(dir));
+        }
+        assert_eq!(paths(&recent), ["/f", "/e", "/d", "/b", "/c"]);
+        assert_eq!(recent[0].name, "f");
+    }
+
+    #[test]
+    fn reads_saved_recent_folders() {
+        let text = b"/f\n\nrelative\n/e\n/f\n/shown\n/d\n/c\n/b\n/a\n";
+        let kept = first_few(lines(text), |dir| dir != Path::new("/shown"));
+        assert_eq!(kept, ["/f", "/e", "/d", "/c", "/b"].map(PathBuf::from));
+    }
 
     #[test]
     fn reads_xdg_user_dirs() {

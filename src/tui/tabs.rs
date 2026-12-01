@@ -20,7 +20,7 @@ use ratatui::style::{Modifier, Style};
 
 use super::app::{self, App, Hit, View};
 use super::theme::Theme;
-use super::ui::{self, fill, text};
+use super::ui::{self, text};
 use super::work::Listing;
 use crate::entry::Sort;
 use crate::fmt;
@@ -189,61 +189,35 @@ fn restore(app: &mut App, tab: Tab) {
     app.follow = true;
 }
 
-/// The tab bar, shown only with two or more tabs. Tabs share the width
-/// evenly; each has its close mark on the left, like Finder.
+/// The tab bar, shown only with two or more tabs: each tab's name, bold for
+/// the one showing, with its close mark after it. Names shorten so every tab
+/// fits.
 pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
-    let n = app.tabs.len() as u16;
-    fill(buf, area, th.chrome);
-    let (w, extra) = (area.width / n, area.width % n);
-    let mut x = area.x;
+    const GAP: u16 = 3;
+    let y = area.y;
+    // A name, a space, the close mark and the gap to the next tab.
+    let share = area.width.saturating_sub(2) / app.tabs.len() as u16;
+    let max = share.saturating_sub(2 + GAP).clamp(1, 24);
+    let mut x = area.x + 2;
     for i in 0..app.tabs.len() {
-        let wi = w + u16::from((i as u16) < extra);
-        if wi == 0 {
-            break;
-        }
-        let rect = Rect::new(x, area.y, wi, 1);
-        x += wi;
-        let here = i == app.tabs.at;
         let path = match &app.tabs.list[i] {
             Some(tab) => &tab.cwd,
             None => &app.cwd,
         };
-        let name = ui::display_name(app, path);
-        let style = if here {
-            fill(buf, rect, th.soft);
+        let name = fmt::ellipsize_end(&ui::display_name(app, path), max as usize);
+        let w = fmt::width(&name) as u16;
+        let style = if i == app.tabs.at {
             Style::new().add_modifier(Modifier::BOLD)
         } else {
             th.dim
         };
-        if i > 0 {
-            text(buf, rect.x, rect.y, "│", 1, th.faint);
-        }
-        app.hits.push((rect, Hit::Tab(i)));
-        // Room for the separator and a space on each side.
-        let mut inner = Rect {
-            x: rect.x + 2,
-            width: wi.saturating_sub(3),
-            ..rect
-        };
-        if wi >= 10 {
-            text(buf, inner.x, rect.y, "×", 1, th.faint);
-            app.hits
-                .push((Rect::new(inner.x - 1, rect.y, 3, 1), Hit::CloseTab(i)));
-            // The name stays centered in the whole tab.
-            inner.x += 2;
-            inner.width -= 4;
-        }
-        let name = fmt::ellipsize_end(&name, inner.width as usize);
-        let nw = fmt::width(&name) as u16;
-        let nx = (rect.x + wi.saturating_sub(nw) / 2).max(inner.x);
-        text(
-            buf,
-            nx,
-            rect.y,
-            &name,
-            inner.right().saturating_sub(nx),
-            style,
-        );
+        text(buf, x, y, &name, w, style);
+        let close = x + w + 1;
+        text(buf, close, y, "×", 1, th.faint);
+        app.hits.push((Rect::new(x - 1, y, w + 2, 1), Hit::Tab(i)));
+        app.hits
+            .push((Rect::new(close - 1, y, 3, 1), Hit::CloseTab(i)));
+        x = close + 1 + GAP;
     }
 }
 

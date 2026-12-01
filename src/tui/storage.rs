@@ -535,12 +535,21 @@ impl Storage {
                 let Some(item) = c.items.as_ref().and_then(|items| items.get(*i)) else {
                     return;
                 };
+                let targets = item.targets();
                 let out = c.left_out.entry(*i).or_default();
-                flip(out, what.clone());
-                // Ticking a line picks the item, and leaving every line out
-                // unpicks it.
-                let none = item
-                    .targets()
+                if c.picked.contains(i) {
+                    flip(out, what.clone());
+                } else {
+                    // Ticking a line of an unpicked item picks that line
+                    // alone.
+                    *out = targets
+                        .iter()
+                        .filter(|t| !t.paths.is_empty() && t.what != *what)
+                        .map(|t| t.what.clone())
+                        .collect();
+                }
+                // Leaving every line out unpicks the item.
+                let none = targets
                     .iter()
                     .all(|t| t.paths.is_empty() || out.contains(&t.what));
                 if none {
@@ -651,7 +660,7 @@ impl Cleanup {
             if group.is_empty() {
                 continue;
             }
-            let total = group.iter().map(|&i| items[i].left()).sum();
+            let total = group.iter().map(|&i| items[i].bytes()).sum();
             rows.push(Row::Head(head, fmt::size(total)));
             for i in group {
                 let item = &items[i];
@@ -659,7 +668,7 @@ impl Cleanup {
                     Id::Item(i),
                     item.name.clone(),
                     String::new(),
-                    fmt::size(item.left()),
+                    item.size(),
                     Some(self.picked.contains(&i)),
                 );
                 line.busy = 1u64
@@ -684,14 +693,18 @@ impl Cleanup {
                     Id::Target(t.what.clone()),
                     short(&t.what),
                     short(&t.how),
-                    fmt::size(t.bytes),
+                    if item.counted() {
+                        String::new()
+                    } else {
+                        fmt::size(t.bytes)
+                    },
                     picked,
                 )
             })
             .collect();
         Some(Detail {
             title: item.name.clone(),
-            sub: format!("{} · {}", item.category.name(), fmt::size(item.left())),
+            sub: format!("{} · {}", item.category.name(), item.size()),
             text: item.detail.clone(),
             lines,
         })
@@ -731,7 +744,7 @@ impl Cleanup {
         let Some(items) = &self.items else { return 0 };
         self.chosen()
             .iter()
-            .map(|c| items[c.item].left().saturating_sub(c.left_out_bytes))
+            .map(|c| items[c.item].bytes().saturating_sub(c.left_out_bytes))
             .sum()
     }
 }
@@ -900,7 +913,13 @@ impl Apps {
             .collect();
         Some(Detail {
             title: app.name.clone(),
-            sub: format!("App · {}", fmt::size(app.bytes())),
+            // Files that share space with copies, or are kept by a
+            // snapshot, free less than they measure, so a big app's size
+            // is only a ceiling.
+            sub: match app.bytes() {
+                b if b >= 1_000_000_000 => format!("App · up to {}", fmt::size(b)),
+                b => format!("App · {}", fmt::size(b)),
+            },
             text,
             lines,
         })
@@ -1296,8 +1315,13 @@ fn ask(app: &mut App, then: Then) {
                 ([one], Some(items)) => items[one.item].name.clone(),
                 (many, _) => format!("{} items", many.len()),
             };
+            // Snapshots alone have no size to show.
+            let size = match s.picked_bytes() {
+                0 => String::new(),
+                _ => format!(", {bytes}"),
+            };
             (
-                format!("Clear {what}, {bytes}? It can't be put back."),
+                format!("Clear {what}{size}? It can't be put back."),
                 "Clear",
             )
         }
@@ -1914,5 +1938,37 @@ impl Storage {
             keys.insert(2, ("L", "Keep logs small", KeyCode::Char('L')));
         }
         keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticking_a_line_of_an_unpicked_item_picks_that_line_alone() {
+        let mut s = Storage::scanned();
+        s.cleanup.items = Some(Arc::new(vec![Item::deleting(&["/a", "/b", "/c"])]));
+        let left_out = |s: &Storage| {
+            let mut out: Vec<_> = s
+                .cleanup
+                .chosen()
+                .into_iter()
+                .flat_map(|c| c.left_out)
+                .collect();
+            out.sort();
+            out
+        };
+        let tick =
+            |s: &mut Storage, line: &str| s.pick_line(&Id::Item(0), &Id::Target(line.into()));
+
+        tick(&mut s, "/b");
+        assert_eq!(left_out(&s), [PathBuf::from("/a"), PathBuf::from("/c")]);
+        tick(&mut s, "/a");
+        assert_eq!(left_out(&s), [PathBuf::from("/c")]);
+        // Unticking every line unpicks the item.
+        tick(&mut s, "/a");
+        tick(&mut s, "/b");
+        assert!(s.cleanup.chosen().is_empty());
     }
 }

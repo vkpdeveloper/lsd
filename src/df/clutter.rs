@@ -1,6 +1,7 @@
 //! Developer clutter: caches, build output, agent worktrees, simulators and
 //! old backups, found from the scanned tree and cleared on request.
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -72,11 +73,55 @@ enum How {
     /// package manager itself through `pkexec`, which asks for the password.
     /// What is freed is measured again afterwards.
     System(&'static [&'static str], Vec<PathBuf>),
+    /// A tool that clears its own data, like `uv cache prune`: the program,
+    /// its arguments, and the folders measured before and after to see what
+    /// it freed.
+    Tool(PathBuf, Vec<OsString>, Vec<PathBuf>),
+    /// Lines that each go their own way, picked one by one.
+    Each(Vec<Step>),
+    /// Time Machine snapshots on this Mac by date, each deleted by tmutil.
+    /// Counted, not sized: macOS can't say what one holds.
+    Snapshots(Vec<String>),
+}
+
+/// One line of [`How::Each`]: a command run for it, or with none, its paths
+/// deleted like any other.
+struct Step {
+    /// The line's name, like a site or a device. Unique within the item.
+    what: String,
+    paths: Vec<PathBuf>,
+    bytes: u64,
+    /// The program and its arguments. Empty: `paths` are deleted. Either
+    /// way, what the paths shrink by is what was freed.
+    run: Vec<OsString>,
+    /// What happens to it, for the confirmation.
+    how: String,
 }
 
 impl Item {
+    /// What it still holds: bytes, or for a counted item, how many.
     pub fn left(&self) -> u64 {
         self.left.load(Relaxed)
+    }
+
+    /// Holds things whose size isn't known, so it shows a count instead
+    /// and adds nothing to totals.
+    pub fn counted(&self) -> bool {
+        matches!(self.how, How::Snapshots(_))
+    }
+
+    /// What it holds in bytes, for totals.
+    pub fn bytes(&self) -> u64 {
+        if self.counted() { 0 } else { self.left() }
+    }
+
+    /// What it holds, as shown.
+    pub fn size(&self) -> String {
+        match self.left() {
+            _ if !self.counted() => crate::fmt::size(self.left()),
+            1 => "1 snapshot".into(),
+            n => format!("{n} snapshots"),
+        }
     }
 
     /// Exactly what clearing this item touches, for the confirmation,
@@ -89,7 +134,7 @@ impl Item {
             }
         }
         targets.sort_by_key(|t| std::cmp::Reverse(t.bytes));
-        if targets.len() <= 8 {
+        if targets.len() <= 8 || self.counted() {
             return targets;
         }
         let Some(small) = targets.iter().position(|t| t.bytes < SMALL) else {
@@ -135,8 +180,8 @@ impl Item {
                     let kept = skip.iter().filter(|s| s.starts_with(d)).count();
                     let how = match kept {
                         0 => "Everything inside".into(),
-                        1 => "Everything inside but 1 folder listed elsewhere".into(),
-                        n => format!("Everything inside but {n} folders listed elsewhere"),
+                        1 => "Everything inside but 1 that must stay".into(),
+                        n => format!("Everything inside but {n} that must stay"),
                     };
                     one(d.display().to_string(), how, *b, vec![d.clone()])
                 })
@@ -145,7 +190,7 @@ impl Item {
                 .iter()
                 .filter(|(d, _, _)| d.is_dir())
                 .map(|(d, age, b)| {
-                    let how = format!("Files older than {} days", age.as_secs() / 86_400);
+                    let how = format!("Files unused for {} days", age.as_secs() / 86_400);
                     one(d.display().to_string(), how, *b, vec![d.clone()])
                 })
                 .collect(),
@@ -191,8 +236,33 @@ impl Item {
                 self.left(),
                 Vec::new(),
             )],
+            How::Tool(program, args, _) => vec![one(
+                command_line(program, args),
+                format!("Runs {}", program.display()),
+                self.left(),
+                Vec::new(),
+            )],
+            How::Each(steps) => steps
+                .iter()
+                .map(|s| one(s.what.clone(), s.how.clone(), s.bytes, s.paths.clone()))
+                .collect(),
+            How::Snapshots(dates) => dates
+                .iter()
+                .map(|d| {
+                    let what = format!("Snapshot of {}", snapshot_date(d));
+                    // The date stands in for a path, for leaving it out.
+                    one(what, "Deleted with tmutil".into(), 0, vec![d.into()])
+                })
+                .collect(),
         }
     }
+}
+
+/// A command as you'd type it, like `uv cache prune`.
+fn command_line(program: &Path, args: &[OsString]) -> String {
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+    format!("{name} {}", args.join(" "))
 }
 
 /// Folders smaller than this share a line in the confirmation.
@@ -229,6 +299,30 @@ const fn spec(
         paths,
         pick,
     }
+}
+
+/// What must stay inside a spec's folder, by the start of its name: what
+/// `pnpm dlx` runs from, and the completions open shells load.
+const KEEP_INSIDE: &[(&str, &str)] = &[
+    ("Library/Caches/pnpm", "dlx"),
+    (".cache/pnpm", "dlx"),
+    (".oh-my-zsh/cache", "completions"),
+];
+
+/// The entries of the spec folder `path` (relative to home) that must stay.
+fn kept_inside(home: &Path, path: &str) -> Vec<PathBuf> {
+    KEEP_INSIDE
+        .iter()
+        .filter(|(dir, _)| *dir == path)
+        .flat_map(|&(dir, start)| {
+            fs::read_dir(home.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(move |e| e.file_name().to_string_lossy().starts_with(start))
+                .map(|e| e.path())
+        })
+        .collect()
 }
 
 const AGAIN: &str = "Downloaded again when needed.";
@@ -301,12 +395,8 @@ const CACHES: &[Spec] = &[
     spec(
         "npm cache",
         AGAIN,
-        &[
-            ".npm/_cacache",
-            ".npm/_npx",
-            ".npm/_logs",
-            ".npm/_prebuilds",
-        ],
+        // Not ~/.npm/_npx: running npx commands load their packages from it.
+        &[".npm/_cacache", ".npm/_logs", ".npm/_prebuilds"],
         Pick::Dev,
     ),
     spec(
@@ -339,7 +429,6 @@ const CACHES: &[Spec] = &[
         ],
         Pick::Dev,
     ),
-    spec("uv cache", AGAIN, &[".cache/uv"], Pick::Dev),
     spec(
         "pip cache",
         AGAIN,
@@ -349,7 +438,13 @@ const CACHES: &[Spec] = &[
     spec(
         "Homebrew downloads",
         AGAIN,
-        &["Library/Caches/Homebrew", ".cache/Homebrew"],
+        // The rest holds the lists Homebrew's shell completion reads.
+        &[
+            "Library/Caches/Homebrew/downloads",
+            "Library/Caches/Homebrew/Cask",
+            ".cache/Homebrew/downloads",
+            ".cache/Homebrew/Cask",
+        ],
         Pick::Dev,
     ),
     spec("CocoaPods", AGAIN, &["Library/Caches/CocoaPods"], Pick::Dev),
@@ -442,7 +537,7 @@ const CACHES: &[Spec] = &[
     ),
     spec(
         "Test browsers",
-        "Cypress and Puppeteer. Downloaded again when needed.",
+        "Cypress and Puppeteer. Tests fail until you install them again.",
         &[
             ".cache/Cypress",
             "Library/Caches/Cypress",
@@ -623,12 +718,14 @@ const CACHES: &[Spec] = &[
         ],
         Pick::Dev,
     ),
+    // Not ~/.aws/cli/cache or the rest of ~/.kube/cache: they hold sign-ins
+    // and tokens, and clearing them signs you out.
     spec(
         "CLI caches",
-        "AWS, Kubernetes, Docker Buildx and Oh My Zsh. Rebuilt when needed.",
+        "Kubernetes, Docker Buildx and Oh My Zsh. Rebuilt when needed.",
         &[
-            ".aws/cli/cache",
-            ".kube/cache",
+            ".kube/cache/discovery",
+            ".kube/cache/http",
             ".docker/buildx/cache",
             ".oh-my-zsh/cache",
         ],
@@ -685,12 +782,21 @@ const CACHES: &[Spec] = &[
 ];
 
 /// An app whose cache breaks if cleared while it runs, and how to spot it
-/// in a process's command line.
+/// in a process's command line. Modules with their own items list theirs
+/// in an `OPEN_APPS` of their own, chained in [`open_app`].
 struct OpenApp {
     name: &'static str,
     /// The items it owns.
     items: &'static [&'static str],
     processes: &'static [&'static str],
+}
+
+/// The app that must be closed for the item named `item` to clear.
+fn open_app(item: &str) -> Option<&'static OpenApp> {
+    [OPEN_APPS]
+        .into_iter()
+        .flatten()
+        .find(|a| a.items.contains(&item))
 }
 
 const OPEN_APPS: &[OpenApp] = &[
@@ -772,12 +878,30 @@ impl OpenApp {
 }
 
 /// Caches that break something when deleted: licenses, text recognition,
-/// audio, HomeKit, System Settings, or an endless rewrite loop. App caches
-/// leaves them alone, and lsd's own thumbnails, and Beautiful Disk's.
+/// audio, HomeKit, System Settings, search, fonts, iCloud sync, or an endless
+/// rewrite loop. Some aren't caches at all: Spotify's offline songs, models
+/// llama.cpp and Buzz downloaded, Raycast's clipboard history, live build
+/// state, browser profiles. App caches leaves them alone, and lsd's own
+/// thumbnails, and Beautiful Disk's.
 fn protected_cache(name: &str) -> bool {
     const NAMES: &[&str] = &[
         "lsd",
         "beautifuldisk",
+        "com.spotify.client",
+        "llama.cpp",
+        "Buzz",
+        "mbx",
+        "kitty",
+        "Codex",
+        "com.raycast.macos",
+        "MullvadBrowser",
+        "camoufox",
+        "BrowserOS",
+        "com.ardia.browser",
+        "app.cotypist.Cotypist",
+        "com.displaylink.DisplayLinkUserAgent",
+        "SilverFast",
+        "org.R-project.R",
         "com.apple.containermanagerd",
         "com.apple.homed",
         "com.apple.HomeKit",
@@ -794,6 +918,10 @@ fn protected_cache(name: &str) -> bool {
     ];
     let lower = name.to_lowercase();
     NAMES.contains(&name)
+        || name.starts_with("CloudKit")
+        || name.starts_with("com.apple.FontRegistry")
+        || lower.starts_with("com.apple.spotlight")
+        || name.starts_with("com.raycast-x.")
         || name.starts_with("com.apple.WorkflowKit.BackgroundShortcutRunner")
         || name.starts_with("com.apple.audio")
         || lower.contains("coreaudio")
@@ -816,8 +944,23 @@ const AGENTS: &[(&str, &str)] = &[
 ];
 
 /// Where people keep projects: searched for node_modules, build output,
-/// Claude Code worktrees and stray backups.
-const PROJECTS: &[&str] = &["Developer", "Projects", "Documents", "Desktop", "Downloads"];
+/// Claude Code worktrees and stray backups. One spelling each: macOS ignores
+/// case, so "code" and "Code" would be the same folder searched twice.
+pub(crate) const PROJECTS: &[&str] = &[
+    "Developer",
+    "Projects",
+    "Documents",
+    "Desktop",
+    "Downloads",
+    "code",
+    "src",
+    "dev",
+    "www",
+    "GitHub",
+    "Repos",
+    "Workspace",
+    "Development",
+];
 
 /// Folders the tree must cover for detection, beyond the category roots.
 pub const EXTRA_ROOTS: &[&str] = &[
@@ -871,6 +1014,17 @@ fn category_of(roots: &[(PathBuf, Category)], path: &Path) -> Category {
         .map_or(Category::System, |(_, category)| *category)
 }
 
+/// Where the program `name` is installed: on PATH, or where installers
+/// usually put it, since a terminal opened from the Dock may have a short PATH.
+fn program(home: &Path, name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain([".local/bin", ".cargo/bin"].map(|dir| home.join(dir)))
+        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from))
+        .map(|dir| dir.join(name))
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
+}
+
 fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -892,7 +1046,22 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
 
     for spec in CACHES {
         let paths: Vec<PathBuf> = spec.paths.iter().map(|p| home.join(p)).collect();
-        let sized: Vec<(PathBuf, u64)> = paths.iter().map(|p| (p.clone(), index.size(p))).collect();
+        let keep: Vec<PathBuf> = spec
+            .paths
+            .iter()
+            .flat_map(|p| kept_inside(home, p))
+            .collect();
+        let sized: Vec<(PathBuf, u64)> = paths
+            .iter()
+            .map(|p| {
+                let kept: u64 = keep
+                    .iter()
+                    .filter(|k| k.starts_with(p))
+                    .map(|k| dir_size(k))
+                    .sum();
+                (p.clone(), index.size(p).saturating_sub(kept))
+            })
+            .collect();
         let bytes = sized.iter().map(|(_, b)| b).sum();
         // Specs list paths for both systems; categorize by the one in use.
         let main = paths
@@ -907,9 +1076,27 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
             category,
             pick: spec.pick,
             bytes,
-            how: How::Contents(sized, Vec::new()),
+            how: How::Contents(sized, keep),
         });
     }
+
+    // uv locks its cache while it works and says never to change it by hand,
+    // so uv clears it, keeping what projects still use. Without uv nothing
+    // can be using it.
+    let uv_cache = home.join(".cache/uv");
+    claimed.push(uv_cache.clone());
+    let bytes = index.size(&uv_cache);
+    found.push(Found {
+        name: "uv cache".into(),
+        detail: "uv removes what no project uses any more.".into(),
+        category: category_of(&roots, &uv_cache),
+        pick: Pick::Dev,
+        bytes,
+        how: match program(home, "uv") {
+            Some(uv) => How::Tool(uv, vec!["cache".into(), "prune".into()], vec![uv_cache]),
+            None => How::Contents(vec![(uv_cache, bytes)], Vec::new()),
+        },
+    });
 
     // Everything else in the user cache folder, minus what the specs above cover.
     let caches = home.join(if cfg!(target_os = "macos") {
@@ -966,6 +1153,9 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         bytes,
         how: How::Old(vec![(windows, 30 * DAY, bytes)], Vec::new()),
     });
+
+    found.extend(darwin_caches());
+    found.extend(snapshots());
 
     let projects: Vec<PathBuf> = PROJECTS.iter().map(|p| home.join(p)).collect();
 
@@ -1083,24 +1273,48 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         PYTHON_CACHES.contains(&name)
             || WEB_CACHES.contains(&name)
             || build
+            || name.starts_with(b"cmake-build-")
             || matches!(
                 name,
-                b".dart_tool" | b".zig-cache" | b"zig-out" | b".terragrunt-cache" | b".gradle"
+                b".dart_tool"
+                    | b".zig-cache"
+                    | b"zig-out"
+                    | b".terragrunt-cache"
+                    | b".gradle"
+                    | b".nx"
+                    | b".nyc_output"
+                    | b"_build"
             )
     })
     .into_iter()
     .filter(|(p, _)| {
-        let name = p.file_name().map(|n| n.as_encoded_bytes());
-        !name.is_some_and(|n| PYTHON_CACHES.contains(&n) || WEB_CACHES.contains(&n))
+        let name = p
+            .file_name()
+            .map(|n| n.as_encoded_bytes())
+            .unwrap_or_default();
+        let beside = |f: &str| p.with_file_name(f).exists();
+        let tool = if name.starts_with(b"cmake-build-") {
+            beside("CMakeLists.txt")
+        } else if name == b"_build" {
+            beside("mix.exs")
+        } else {
+            true
+        };
+        !PYTHON_CACHES.contains(&name) && !WEB_CACHES.contains(&name) && tool && build_tag(p)
     });
     let swift = find(&|name, _| name == b".build")
         .into_iter()
         .filter(|(p, _)| p.with_file_name("Package.swift").exists());
-    let other: Vec<_> = other.into_iter().chain(swift).collect();
+    // Maven's output shares its name with Rust's, so the search above skips it.
+    let maven =
+        outside_worktrees(index.search(&projects, |name, _, build| name == b"target" && !build))
+            .into_iter()
+            .filter(|(p, _)| p.with_file_name("pom.xml").exists());
+    let other: Vec<_> = other.into_iter().chain(swift).chain(maven).collect();
     found.push(Found {
         name: "Other build caches".into(),
         detail: format!(
-            "{}: Dart, Zig, Swift, Gradle and tool caches. {REBUILT}",
+            "{}: Gradle, Maven, Swift, CMake, Nx and other tools' caches. {REBUILT}",
             count(other.len(), "folder", "folders")
         ),
         category: Category::Developer,
@@ -1110,14 +1324,14 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     });
     // Folders with these names may hold your own files, so only ones next to
     // a project file that git doesn't track.
-    let builds: Vec<_> = find(&|name, _| matches!(name, b"dist" | b"build" | b"Pods"))
+    let builds: Vec<_> = find(&|name, _| BUILT.contains(&name))
         .into_par_iter()
         .filter(|(p, _)| built_output(p))
         .collect();
     found.push(Found {
         name: "Project build folders".into(),
         detail: format!(
-            "{}: dist, build and Pods that git doesn't track. {REBUILT}",
+            "{}: dist, build, Pods, .NET, Unity, Unreal and Terraform output that git doesn't track. {REBUILT}",
             count(builds.len(), "folder", "folders")
         ),
         category: Category::Developer,
@@ -1126,12 +1340,17 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         how: How::Paths(builds),
     });
 
-    let venvs = outside_worktrees(index.search(&projects, |name, _, _| name == b".venv"));
+    let venvs: Vec<_> = outside_worktrees(
+        index.search(&projects, |name, _, _| name == b".venv" || name == b"venv"),
+    )
+    .into_iter()
+    .filter(|(p, _)| p.ends_with(".venv") || p.join("pyvenv.cfg").exists())
+    .collect();
     found.push(Found {
         name: "Python environments".into(),
         detail: format!(
             "{}. Reinstalled from your project's requirements.",
-            count(venvs.len(), ".venv folder", ".venv folders")
+            count(venvs.len(), "environment", "environments")
         ),
         category: Category::Developer,
         pick: Pick::Off,
@@ -1216,6 +1435,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     // Developer caches are cleared together, so small ones are worth it too.
     // System caches ask for a password, so they need to be worth that.
     found.retain(|f| match (f.pick, &f.how) {
+        (_, How::Snapshots(dates)) => !dates.is_empty(),
         (Pick::Dev, How::Contents(..)) => f.bytes >= MIN_DEV_BYTES,
         _ => f.bytes >= MIN_BYTES,
     });
@@ -1223,9 +1443,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     found
         .into_iter()
         .map(|f| Item {
-            app: OPEN_APPS
-                .iter()
-                .find(|a| a.items.contains(&f.name.as_str())),
+            app: open_app(&f.name),
             name: f.name,
             detail: f.detail,
             category: f.category,
@@ -1237,6 +1455,107 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
 }
 
 const DAY: Duration = Duration::from_secs(86_400);
+
+/// What apps leave in the user's temp and cache folders under /var/folders:
+/// files nothing changed for 3 days, and two caches that only grow, clang's
+/// compiled modules and Quick Look's thumbnails.
+fn darwin_caches() -> Vec<Found> {
+    let dirs = darwin_dirs();
+    let inside = |name: &str| -> Vec<PathBuf> {
+        dirs.iter()
+            .map(|d| d.join(name))
+            .filter(|d| d.is_dir())
+            .collect()
+    };
+    let modules = inside("clang/ModuleCache");
+    let thumbnails = inside("com.apple.quicklook.ThumbnailsAgent");
+    let skip: Vec<PathBuf> = modules.iter().chain(&thumbnails).cloned().collect();
+    let age = 3 * DAY;
+    let temp: Vec<_> = dirs
+        .iter()
+        .map(|d| (d.clone(), age, old_size(d, age, &skip)))
+        .collect();
+    let mut found = vec![
+        Found {
+            name: "Old temp files".into(),
+            detail: "Files apps left in their temp folders, unused for 3 days.".into(),
+            category: Category::System,
+            pick: Pick::On,
+            bytes: temp.iter().map(|(_, _, b)| b).sum(),
+            how: How::Old(temp, skip),
+        },
+        Found {
+            name: "Clang module cache".into(),
+            detail: REBUILT.into(),
+            category: Category::Developer,
+            pick: Pick::Dev,
+            bytes: modules.iter().map(|d| dir_size(d)).sum(),
+            how: How::Contents(
+                modules.iter().map(|d| (d.clone(), dir_size(d))).collect(),
+                Vec::new(),
+            ),
+        },
+    ];
+    // Quick Look keeps its thumbnails in a database it holds open, so it
+    // clears them itself.
+    let qlmanage = PathBuf::from("/usr/bin/qlmanage");
+    if qlmanage.exists() {
+        found.push(Found {
+            name: "Quick Look thumbnails".into(),
+            detail: "Previews Finder made of your files. Made again when shown.".into(),
+            category: Category::System,
+            pick: Pick::On,
+            bytes: thumbnails.iter().map(|d| dir_size(d)).sum(),
+            how: How::Tool(qlmanage, vec!["-r".into(), "cache".into()], thumbnails),
+        });
+    }
+    found
+}
+
+/// Time Machine's snapshots on this Mac. Only Time Machine's own: other
+/// backup apps manage theirs, and macOS update snapshots need an admin.
+fn snapshots() -> Vec<Found> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let Some(out) = run_for(
+        Command::new(TMUTIL).args(["listlocalsnapshots", "/"]),
+        Duration::from_secs(5),
+    ) else {
+        return Vec::new();
+    };
+    let dates: Vec<String> = out
+        .lines()
+        .filter_map(|line| {
+            let date = line
+                .trim()
+                .strip_prefix("com.apple.TimeMachine.")?
+                .strip_suffix(".local")?;
+            Some(date.to_string())
+        })
+        .collect();
+    vec![Found {
+        name: "Time Machine snapshots".into(),
+        detail: "Backups Time Machine keeps on this Mac until it can reach your backup disk. macOS frees them when it needs the space, so their size isn't known.".into(),
+        category: Category::System,
+        pick: Pick::Off,
+        bytes: dates.len() as u64,
+        how: How::Snapshots(dates),
+    }]
+}
+
+const TMUTIL: &str = "/usr/bin/tmutil";
+
+/// "2026-11-30-123456" as "2026-11-30 12:34".
+fn snapshot_date(date: &str) -> String {
+    let Some((day, time)) = date.rsplit_once('-') else {
+        return date.to_string();
+    };
+    match (time.get(..2), time.get(2..4)) {
+        (Some(hour), Some(minute)) => format!("{day} {hour}:{minute}"),
+        _ => date.to_string(),
+    }
+}
 
 /// Log and crash report folders, with how old a file in each must be to go.
 /// Besides the system's own, apps keep them inside their folders in
@@ -1310,6 +1629,8 @@ fn app_logs(home: &Path) -> Vec<(PathBuf, Duration)> {
             }
         }
     }
+    // Ollama logs every request its server handles.
+    found.push((home.join(".ollama/logs"), 7 * DAY));
     found
 }
 
@@ -1352,8 +1673,26 @@ fn search_projects(
         .collect()
 }
 
-/// Whether `dir` (a dist, build or Pods folder) is a project's build output:
-/// beside the file that builds it, and not tracked by git.
+/// Folder names that are a project's build output when [`built_output`]
+/// agrees.
+const BUILT: &[&[u8]] = &[
+    b"dist",
+    b"build",
+    b"Pods",
+    b"bin",
+    b"obj",
+    b"Library",
+    b"Intermediate",
+    b"DerivedDataCache",
+    b"Binaries",
+    b".terraform",
+    b"deps",
+    b"coverage",
+    b"storybook-static",
+];
+
+/// Whether `dir`, one of [`BUILT`], is a project's build output: beside the
+/// file that builds it, and not tracked by git.
 fn built_output(dir: &Path) -> bool {
     const PROJECT_FILES: &[&str] = &[
         "package.json",
@@ -1368,10 +1707,29 @@ fn built_output(dir: &Path) -> bool {
     let Some(parent) = dir.parent() else {
         return false;
     };
-    let beside = if dir.file_name() == Some("Pods".as_ref()) {
-        parent.join("Podfile").exists()
-    } else {
-        PROJECT_FILES.iter().any(|f| parent.join(f).exists())
+    let has = |f: &str| parent.join(f).exists();
+    let has_ext = |exts: &[&str]| {
+        fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| exts.iter().any(|ext| x == *ext))
+            })
+    };
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let beside = match name.as_ref() {
+        "Pods" => has("Podfile"),
+        "bin" | "obj" => has_ext(&["csproj", "fsproj", "vbproj"]),
+        // Unity's, unless the editor has the project open.
+        "Library" => has("ProjectSettings/ProjectVersion.txt") && !has("Temp/UnityLockfile"),
+        "Intermediate" | "DerivedDataCache" | "Binaries" => has_ext(&["uproject"]),
+        ".terraform" => has_ext(&["tf"]),
+        "deps" => has("mix.exs"),
+        "coverage" | "storybook-static" => has("package.json"),
+        _ => PROJECT_FILES.iter().any(|f| has(f)),
     };
     if !beside {
         return false;
@@ -1386,6 +1744,24 @@ fn built_output(dir: &Path) -> bool {
         .map(|o| !o.stdout.is_empty())
         .unwrap_or(false);
     !tracked
+}
+
+/// Whether the CACHEDIR.TAG in `dir`, if there is one, says a build tool
+/// wrote it. Hugging Face and backup tools write the tag too, and what they
+/// keep isn't rebuilt. Tags name their tool as "created by cargo." and the like.
+fn build_tag(dir: &Path) -> bool {
+    const BUILD_TOOLS: &[&str] = &[
+        "cargo", "pytest", "mypy", "ruff", "swiftpm", "zig", "meson", "ccache", "sccache", "bazel",
+        "gradle", "deno", "jest", "vitest", "webpack", "parcel", "babel", "tsc", "dune", "maturin",
+    ];
+    let Ok(text) = fs::read_to_string(dir.join("CACHEDIR.TAG")) else {
+        return true;
+    };
+    let tool = text.split_once("created by ").and_then(|(_, rest)| {
+        rest.split(|c: char| c.is_whitespace() || c == '.' || c == ',')
+            .next()
+    });
+    tool.is_some_and(|t| BUILD_TOOLS.contains(&t.to_lowercase().as_str()))
 }
 
 fn is_backup(name: &[u8]) -> bool {
@@ -1503,9 +1879,11 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                         let _ = item
                             .left
                             .try_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(bytes)));
-                        progress.remove(item.category, bytes);
+                        if !item.counted() {
+                            progress.remove(item.category, bytes);
+                        }
                     };
-                    let before = item.left();
+                    let before = item.bytes();
                     let open = item.app.filter(|a| a.open());
                     let kept = Mutex::new(Vec::new());
                     if let Some(app) = open {
@@ -1524,7 +1902,7 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                     let mut kept = kept.into_inner().unwrap();
                     // Most of it still there, with no reason known: files we
                     // weren't allowed to delete.
-                    let left = item.left().saturating_sub(chosen.left_out_bytes);
+                    let left = item.bytes().saturating_sub(chosen.left_out_bytes);
                     let asked = before.saturating_sub(chosen.left_out_bytes);
                     if kept.is_empty() && left > 100_000_000 && left * 2 > asked {
                         kept.push("some files couldn't be deleted".into());
@@ -1532,7 +1910,7 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                     if !kept.is_empty() {
                         progress.keep(format!("{} ({})", item.name, kept.join(", ")));
                     }
-                    history::record(item, before - item.left(), open.map(|a| a.name));
+                    history::record(item, before - item.bytes(), open.map(|a| a.name));
                     progress.set_cleaning(i, false);
                 });
             }
@@ -1544,7 +1922,8 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
 /// What clearing may touch. Every deletion goes through `check`, so a
 /// wrong path, a symlink or a mounted disk can never reach system files.
 struct Guard {
-    home: PathBuf,
+    /// The home folder, and on macOS the user's own temp and cache folders.
+    roots: Vec<PathBuf>,
     uid: u32,
 }
 
@@ -1555,20 +1934,22 @@ impl Guard {
         if uid == 0 || !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
             return None;
         }
-        Some(Guard {
-            home: home.to_path_buf(),
-            uid,
-        })
+        let mut roots = vec![home.to_path_buf()];
+        roots.extend(darwin_dirs());
+        Some(Guard { roots, uid })
     }
 
-    /// The disk `path` is on, if it may be deleted: below the home folder,
-    /// reached without a symlinked folder on the way, and owned by the user.
+    /// The disk `path` is on, if it may be deleted: below a root, reached
+    /// without a symlinked folder on the way, and owned by the user.
     fn check(&self, path: &Path) -> Option<u64> {
-        let below = path.strip_prefix(&self.home).ok()?;
+        let (root, below) = self
+            .roots
+            .iter()
+            .find_map(|root| Some((root, path.strip_prefix(root).ok()?)))?;
         if below.as_os_str().is_empty() || below.components().any(|c| c.as_os_str() == "..") {
             return None;
         }
-        let mut folder = self.home.clone();
+        let mut folder = root.clone();
         let mut parts = below.components().peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
@@ -1582,6 +1963,38 @@ impl Guard {
         let md = fs::symlink_metadata(path).ok()?;
         (md.uid() == self.uid).then(|| md.dev())
     }
+}
+
+/// The temp (T) and cache (C) folders macOS gives each user under
+/// /var/folders, resolved past the /var symlink. Only ones that look right
+/// and belong to the user, since clearing may delete inside them.
+#[cfg(target_os = "macos")]
+fn darwin_dirs() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let uid = unsafe { libc::geteuid() };
+    [
+        libc::_CS_DARWIN_USER_TEMP_DIR,
+        libc::_CS_DARWIN_USER_CACHE_DIR,
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        let len = unsafe { libc::confstr(name, buf.as_mut_ptr().cast(), buf.len()) };
+        if len == 0 || len > buf.len() {
+            return None;
+        }
+        let path = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+        let path = fs::canonicalize(std::ffi::OsStr::from_bytes(path.to_bytes())).ok()?;
+        let named = path.file_name().is_some_and(|n| n == "T" || n == "C");
+        let owned = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+        (path.starts_with("/private/var/folders") && named && owned).then_some(path)
+    })
+    .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn darwin_dirs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// Everything a clearing worker needs.
@@ -1772,6 +2185,64 @@ fn run(how: &How, clear: &Clear) {
                 freed(before.saturating_sub(size()));
             }
         }
+        How::Tool(program, args, dirs) => {
+            let size = || dirs.iter().map(|d| dir_size(d)).sum::<u64>();
+            let before = size();
+            progress.show(program);
+            let ran = Command::new(program)
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if ran {
+                freed(before.saturating_sub(size()));
+            }
+        }
+        How::Each(steps) => {
+            for step in steps {
+                // An unticked line leaves out all its paths.
+                if !step.paths.iter().any(|p| clear.wanted(p)) {
+                    continue;
+                }
+                let Some((program, args)) = step.run.split_first() else {
+                    step.paths.par_iter().for_each(|p| clear.remove(p));
+                    continue;
+                };
+                let size = || step.paths.iter().map(|p| dir_size(p)).sum::<u64>();
+                let before = size();
+                if let Some(first) = step.paths.first() {
+                    progress.show(first);
+                }
+                let ran = Command::new(program)
+                    .args(args)
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                if ran {
+                    freed(before.saturating_sub(size()));
+                }
+            }
+        }
+        How::Snapshots(dates) => {
+            let mut failed = 0;
+            for date in dates.iter().filter(|d| clear.wanted(Path::new(d))) {
+                progress.show(Path::new(date));
+                let deleted = Command::new(TMUTIL)
+                    .args(["deletelocalsnapshots", date])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                if deleted {
+                    freed(1);
+                } else {
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                clear
+                    .kept
+                    .lock()
+                    .unwrap()
+                    .push(format!("tmutil couldn't delete {failed}"));
+            }
+        }
     }
 }
 
@@ -1958,10 +2429,24 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
     let _ = fs::remove_dir(path);
 }
 
-/// Deletes files under `dir` last changed before `cutoff`, and folders that
-/// leaves empty. Keeps `dir` itself and anything in `skip`. Same rules as
-/// [`remove_all`]: no symlinks, no other disks, only the user's files.
+/// Deletes files under `dir` nothing has changed or read since `cutoff`, and
+/// folders that leaves empty if they were that old too. Keeps `dir`, the
+/// folders right inside it (apps make those once and expect them to stay),
+/// anything in `skip`, and anything that isn't a plain file, like sockets.
+/// Same rules as [`remove_all`]: no symlinks, no other disks, only the
+/// user's files.
 fn remove_old(dir: &Path, dev: u64, cutoff: SystemTime, skip: &[PathBuf], clear: &Clear) {
+    sweep_old(dir, dev, cutoff, skip, clear, false);
+}
+
+fn sweep_old(
+    dir: &Path,
+    dev: u64,
+    cutoff: SystemTime,
+    skip: &[PathBuf],
+    clear: &Clear,
+    nested: bool,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -1978,16 +2463,25 @@ fn remove_old(dir: &Path, dev: u64, cutoff: SystemTime, skip: &[PathBuf], clear:
             continue;
         }
         if md.is_dir() {
-            remove_old(&path, dev, cutoff, skip, clear);
-            // Only succeeds once nothing is left in it.
-            let _ = fs::remove_dir(&path);
-        } else if md.modified().is_ok_and(|m| m < cutoff) {
+            sweep_old(&path, dev, cutoff, skip, clear, true);
+            // Not read time: looking inside a folder counts as reading it.
+            if nested && md.modified().is_ok_and(|m| m < cutoff) {
+                // Only succeeds once nothing is left in it.
+                let _ = fs::remove_dir(&path);
+            }
+        } else if md.is_file() && unused_since(&md, cutoff) {
             clear.progress.show(&path);
             if fs::remove_file(&path).is_ok() {
                 (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
             }
         }
     }
+}
+
+/// Nothing wrote or read it since `cutoff`. Reading counts so a tool an app
+/// unpacked once and still runs stays.
+fn unused_since(md: &fs::Metadata, cutoff: SystemTime) -> bool {
+    md.modified().is_ok_and(|m| m < cutoff) && md.accessed().is_ok_and(|a| a < cutoff)
 }
 
 /// What [`remove_old`] would free.
@@ -2005,12 +2499,28 @@ fn old_size_before(dir: &Path, cutoff: SystemTime, skip: &[PathBuf]) -> u64 {
         .filter(|p| !skip.contains(p))
         .map(|p| match fs::symlink_metadata(&p) {
             Ok(md) if md.is_dir() => old_size_before(&p, cutoff, skip),
-            Ok(md) if md.modified().is_ok_and(|m| m < cutoff) => {
+            Ok(md) if md.is_file() && unused_since(&md, cutoff) => {
                 md.blocks() * 512 / md.nlink().max(1)
             }
             _ => 0,
         })
         .sum()
+}
+
+#[cfg(test)]
+impl Item {
+    /// An item that deletes `paths`, for tests of the view.
+    pub fn deleting(paths: &[&str]) -> Item {
+        Item {
+            name: "Test".into(),
+            detail: String::new(),
+            category: Category::Caches,
+            pick: Pick::Off,
+            left: AtomicU64::new(paths.len() as u64 * SMALL),
+            how: How::Paths(paths.iter().map(|p| (p.into(), SMALL)).collect()),
+            app: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2072,6 +2582,25 @@ mod tests {
     }
 
     #[test]
+    fn only_build_tools_tags_mark_build_caches() {
+        let dir = std::env::temp_dir().join(format!("bd-tag-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(build_tag(&dir));
+        let tag = |text: &str| {
+            fs::write(dir.join("CACHEDIR.TAG"), text).unwrap();
+            build_tag(&dir)
+        };
+        assert!(tag(
+            "Signature: 8a477f597d28d172789f06886806bc55\n# created by cargo.\n"
+        ));
+        assert!(!tag(
+            "Signature: 8a477f597d28d172789f06886806bc55\n# created by restic\n"
+        ));
+        assert!(!tag("Signature: 8a477f597d28d172789f06886806bc55\n"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn finds_project_caches_but_not_your_files() {
         let home = std::env::temp_dir().join(format!("bd-proj-{}", std::process::id()));
         let dev = home.join("Developer");
@@ -2088,6 +2617,16 @@ mod tests {
             "tagged/tool-cache/CACHEDIR.TAG",
             "shipped/package.json",
             "shipped/build/out.js",
+            "api/api.csproj",
+            "api/bin/api.dll",
+            "game/ProjectSettings/ProjectVersion.txt",
+            "game/Library/x",
+            "open/ProjectSettings/ProjectVersion.txt",
+            "open/Library/x",
+            "open/Temp/UnityLockfile",
+            "infra/main.tf",
+            "infra/.terraform/x",
+            "notes/Library/mine.txt",
         ];
         for f in files {
             let path = dev.join(f);
@@ -2129,13 +2668,15 @@ mod tests {
             build && !PYTHON_CACHES.contains(&name)
         });
         assert_eq!(names(tagged), paths(&["tagged/tool-cache"]));
-        let builds: Vec<_> = search_projects(&index, &projects, |name, _| {
-            matches!(name, b"dist" | b"build")
-        })
-        .into_iter()
-        .filter(|(p, _)| built_output(p))
-        .collect();
-        assert_eq!(names(builds), paths(&["web/dist"]));
+        let builds: Vec<_> = search_projects(&index, &projects, |name, _| BUILT.contains(&name))
+            .into_iter()
+            .filter(|(p, _)| built_output(p))
+            .collect();
+        // Not Unity's Library while the editor has it open.
+        assert_eq!(
+            names(builds),
+            paths(&["api/bin", "game/Library", "infra/.terraform", "web/dist"])
+        );
         fs::remove_dir_all(&home).unwrap();
     }
 
@@ -2146,21 +2687,39 @@ mod tests {
         fs::create_dir_all(logs.join("app")).unwrap();
         fs::create_dir_all(logs.join("codex")).unwrap();
         fs::create_dir_all(logs.join("cache/com.apple.e5rt.e5bundlecache")).unwrap();
+        fs::create_dir_all(logs.join("app/old")).unwrap();
         let month_ago = SystemTime::now() - Duration::from_secs(30 * 86_400);
-        for f in [
-            "app/old.log",
-            "codex/old.log",
-            "cache/com.apple.e5rt.e5bundlecache/m",
-        ] {
-            fs::write(logs.join(f), "x").unwrap();
+        let age = |f: &str, times: fs::FileTimes| {
             fs::File::options()
                 .write(true)
                 .open(logs.join(f))
                 .unwrap()
-                .set_modified(month_ago)
+                .set_times(times)
                 .unwrap();
+        };
+        for f in [
+            "app/old.log",
+            "app/old/old.log",
+            "app/read.log",
+            "codex/old.log",
+            "cache/com.apple.e5rt.e5bundlecache/m",
+        ] {
+            fs::write(logs.join(f), "x").unwrap();
+            let times = fs::FileTimes::new()
+                .set_modified(month_ago)
+                .set_accessed(month_ago);
+            age(f, times);
         }
         fs::write(logs.join("app/new.log"), "x").unwrap();
+        // Written long ago but still read, like a tool an app runs.
+        age(
+            "app/read.log",
+            fs::FileTimes::new()
+                .set_modified(month_ago)
+                .set_accessed(SystemTime::now()),
+        );
+        let old_dir = fs::File::open(logs.join("app/old")).unwrap();
+        old_dir.set_modified(month_ago).unwrap();
 
         let guard = Guard::new(&home).unwrap();
         let progress = Progress::default();
@@ -2177,13 +2736,18 @@ mod tests {
             &clear,
         );
         assert!(!logs.join("app/old.log").exists());
+        assert!(!logs.join("app/old").exists());
         assert!(logs.join("app/new.log").exists());
+        assert!(logs.join("app/read.log").exists());
         assert!(logs.join("codex/old.log").exists());
         // Compiled models are kept even inside something being cleared.
         run(&How::Paths(vec![(logs.join("cache"), 0)]), &clear);
         assert!(logs.join("cache/com.apple.e5rt.e5bundlecache/m").exists());
         assert!(protected_cache("com.adobe.acc.AdobeDesktopService"));
-        assert!(!protected_cache("com.spotify.client"));
+        // Spotify keeps offline songs in its cache folder.
+        assert!(protected_cache("com.spotify.client"));
+        assert!(protected_cache("CloudKit"));
+        assert!(!protected_cache("com.tinyspeck.slackmacgap"));
         fs::remove_dir_all(&home).unwrap();
     }
 

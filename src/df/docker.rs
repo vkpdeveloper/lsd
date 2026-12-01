@@ -30,8 +30,33 @@ const LOGS: &str = "/var/lib/docker/containers:/c";
 const MAX_SIZE: &str = "10m";
 const MAX_FILE: &str = "3";
 
+/// The Docker CLI, when it talks to this machine's Docker. Through a remote
+/// context or DOCKER_HOST, clearing would prune another machine's images and
+/// volumes, so Storage leaves that Docker alone.
 pub fn find() -> Option<PathBuf> {
-    BINS.into_iter().map(PathBuf::from).find(|p| p.exists())
+    let bin = BINS.into_iter().map(PathBuf::from).find(|p| p.exists())?;
+    local(&bin).then_some(bin)
+}
+
+/// Whether the daemon the CLI uses is on this machine. Reading the context
+/// doesn't need the daemon to answer.
+fn local(bin: &Path) -> bool {
+    let host = match std::env::var("DOCKER_HOST") {
+        Ok(host) if !host.is_empty() => host,
+        _ => {
+            let args = [
+                "context",
+                "inspect",
+                "--format",
+                "{{.Endpoints.docker.Host}}",
+            ];
+            match docker(bin, &args, 3) {
+                Some(out) => out.trim().to_string(),
+                None => return false,
+            }
+        }
+    };
+    host.starts_with("unix://") || host.starts_with("npipe://")
 }
 
 pub enum State {

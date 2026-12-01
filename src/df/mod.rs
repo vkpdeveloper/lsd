@@ -230,21 +230,25 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".cache"), Category::Caches),
         (h(".local/share/Trash"), Category::Trash),
     ];
-    for dev in clutter::EXTRA_ROOTS.iter().copied().chain([
-        "Developer",
-        "Projects",
-        ".cargo",
-        ".rustup",
-        ".npm",
-        ".bun",
-        ".gradle",
-        ".m2",
-        ".cocoapods",
-        "Library/pnpm",
-    ]) {
+    for dev in clutter::EXTRA_ROOTS
+        .iter()
+        .chain(clutter::PROJECTS)
+        .copied()
+        .chain([
+            ".cargo",
+            ".rustup",
+            ".npm",
+            ".bun",
+            ".gradle",
+            ".m2",
+            ".cocoapods",
+            "Library/pnpm",
+        ])
+    {
         let path = h(dev);
-        // ~/.cache is already the Caches root on Linux.
-        if roots.iter().all(|(root, _)| *root != path) {
+        // ~/.cache is already the Caches root on Linux. A link to another
+        // folder would count that folder twice.
+        if roots.iter().all(|(root, _)| *root != path) && !path.is_symlink() {
             roots.push((path, Category::Developer));
         }
     }

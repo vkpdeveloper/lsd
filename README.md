@@ -412,7 +412,7 @@ the disk holds beyond everything lsd counted. Below it are four sections.
 
 | Section | What it lists |
 | --- | --- |
-| Cleanup | What comes back on its own: package manager and build caches, `node_modules` and build folders, app caches, old logs, simulators, installers and the Trash. Developer caches and what is safe to clear start picked; what may hold your own work waits under Check first |
+| Cleanup | What comes back on its own: package manager and build caches, `node_modules` and build folders, app and editor caches, old logs and temp files, simulators, old versions of command line tools, installers and the Trash. Developer caches and what is safe to clear start picked. What may hold your own work, like site data, chat media, backups and Time Machine snapshots, waits unpicked under Check first |
 | Your files | The same file in more than one place, and screenshots older than 90 days. Copies under 1 MB and project folders are left out |
 | Apps | Apps by size, with the files each keeps in your home folder |
 | Docker | Container logs, old builds, the build cache, unused images, stopped containers and unused volumes. Only when Docker is installed |
@@ -431,8 +431,9 @@ by line.
 | `L` | Docker only: keep logs small, at most 30 MB for each new container. Docker restarts |
 
 Cleanup and Docker delete for good, and the question says so first. Files are
-only deleted inside your home folder; Homebrew, Docker and system package
-caches are cleared by their own tools. Copies, screenshots and apps go to the
+only deleted inside your home folder and your own temp folders; Homebrew,
+Docker, uv, simulators, Time Machine and system package caches are cleared by
+their own tools. What an open app uses waits until it quits. Copies, screenshots and apps go to the
 Trash, so `u` puts them back. On Linux, an app from a package manager is
 removed by it, in the terminal, which may ask for your password. Cleanup
 writes down what it cleared in `~/.local/state/lsd/cleared.log`.

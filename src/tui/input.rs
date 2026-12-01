@@ -902,6 +902,9 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
         .rev()
         .find(|(rect, _)| rect.contains(pos))
         .map(|(_, hit)| hit.clone());
+    if matches!(app.mode, Mode::Menu(_)) {
+        return menu::mouse(app, m, hit);
+    }
     match m.kind {
         // A folder in a new tab, like a link in a browser.
         MouseEventKind::Down(MouseButton::Middle) if matches!(app.mode, Mode::Normal) => {
@@ -935,10 +938,6 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                     run(app, action, None);
                     return true;
                 }
-                Some(Hit::Menu(i)) => {
-                    menu::run(app, i);
-                    return true;
-                }
                 _ => {}
             }
             match app.mode {
@@ -946,13 +945,6 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                     app.mode = Mode::Normal;
                     app.help_top = 0;
                     return true;
-                }
-                // A right click elsewhere opens a new menu there.
-                Mode::Menu(_) => {
-                    app.mode = Mode::Normal;
-                    if button == MouseButton::Left {
-                        return true;
-                    }
                 }
                 Mode::Rename(_) => app.commit_rename(),
                 Mode::Filter | Mode::Command(_) => app.mode = Mode::Normal,
@@ -999,7 +991,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
             // Nothing behind a prompt or a menu moves.
             if matches!(
                 app.mode,
-                Mode::Confirm(_) | Mode::Rename(_) | Mode::Menu(_) | Mode::Extract(_)
+                Mode::Confirm(_) | Mode::Rename(_) | Mode::Extract(_)
             ) {
                 return false;
             }
@@ -1019,19 +1011,6 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 app.update_visual();
             }
             true
-        }
-        // Hovering highlights a menu entry.
-        MouseEventKind::Moved => {
-            let Mode::Menu(menu) = &mut app.mode else {
-                return false;
-            };
-            let sel = match hit {
-                Some(Hit::Menu(i)) => Some(i),
-                _ => None,
-            };
-            let changed = menu.sel != sel;
-            menu.sel = sel;
-            changed
         }
         _ => false,
     }
@@ -1444,28 +1423,49 @@ mod tests {
 
     fn entries(app: &App) -> Vec<menu::Action> {
         match &app.mode {
-            Mode::Menu(m) => m.entries.clone(),
+            Mode::Menu(m) => m
+                .lines
+                .iter()
+                .filter_map(|line| match line {
+                    menu::Line::Entry(a) => Some(*a),
+                    _ => None,
+                })
+                .collect(),
             _ => panic!("no menu"),
         }
     }
+
+    /// The line `action` is on in the open menu.
+    fn line_of(app: &App, action: menu::Action) -> usize {
+        match &app.mode {
+            Mode::Menu(m) => m
+                .lines
+                .iter()
+                .position(|l| *l == menu::Line::Entry(action))
+                .expect("the entry"),
+            _ => panic!("no menu"),
+        }
+    }
+
+    const RIGHT: MouseEventKind = MouseEventKind::Down(MouseButton::Right);
 
     #[test]
     fn right_click_menu() {
         use menu::Action;
         let mut app = app(ABC);
-        let right = MouseEventKind::Down(MouseButton::Right);
         // On a marked item the menu acts on every marked item.
         press(&mut app, "mm");
-        mouse_on(&mut app, right, NONE, Some(Hit::Item(1)));
+        mouse_on(&mut app, RIGHT, NONE, Some(Hit::Item(1)));
         assert_eq!(app.sel, 1);
         assert_eq!(entries(&app)[0], Action::Open);
         assert!(entries(&app).contains(&Action::RenameMany));
         assert!(!entries(&app).contains(&Action::Paste), "nothing to paste");
+        // j skips the line between the groups.
         press(&mut app, "jjjjj<CR>");
         assert_eq!(clip(&app), (vec!["a", "b"], true), "the fifth entry is Cut");
         // On an unmarked item, only on that one.
         press(&mut app, "m");
-        mouse_on(&mut app, right, NONE, Some(Hit::Item(5)));
+        mouse_on(&mut app, RIGHT, NONE, Some(Hit::Item(5)));
         assert!(app.marks.is_empty());
         assert!(entries(&app).contains(&Action::Paste));
         assert!(!entries(&app).contains(&Action::RenameMany));
@@ -1474,13 +1474,41 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
         assert_eq!(app.sel, 5);
         // Empty space gets the folder's entries.
-        mouse_on(&mut app, right, NONE, Some(Hit::Background));
+        mouse_on(&mut app, RIGHT, NONE, Some(Hit::Background));
         let folder = entries(&app);
         assert!(folder.contains(&Action::Hidden) && !folder.contains(&Action::Open));
-        let at = folder.iter().position(|&a| a == Action::Hidden).unwrap();
+        let at = line_of(&app, Action::Hidden);
         mouse_on(&mut app, LEFT, NONE, Some(Hit::Menu(at)));
         assert!(app.hidden);
         assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn the_menu_stays_open_until_something_is_chosen() {
+        use menu::Action;
+        let mut app = app(ABC);
+        let up = MouseEventKind::Up(MouseButton::Right);
+        let drag = MouseEventKind::Drag(MouseButton::Right);
+        mouse_on(&mut app, RIGHT, NONE, Some(Hit::Item(2)));
+        let Mode::Menu(menu) = &mut app.mode else {
+            panic!("no menu")
+        };
+        // It opens with a corner under the pointer.
+        menu.rect = ratatui::layout::Rect::new(1, 0, 20, 10);
+        // Letting go where it opened, or clicking its edge, keeps it open.
+        mouse_on(&mut app, up, NONE, None);
+        mouse_on(&mut app, LEFT, NONE, None);
+        mouse_on(&mut app, RIGHT, NONE, None);
+        assert!(matches!(app.mode, Mode::Menu(_)));
+        // Letting go on an entry without moving there keeps it open too.
+        let copy = line_of(&app, Action::Copy);
+        mouse_on(&mut app, up, NONE, Some(Hit::Menu(copy)));
+        assert!(matches!(app.mode, Mode::Menu(_)));
+        // Moving there with the button held, then letting go, chooses it.
+        mouse_on(&mut app, drag, NONE, Some(Hit::Menu(copy)));
+        mouse_on(&mut app, up, NONE, Some(Hit::Menu(copy)));
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(clip(&app), (vec!["c"], false));
     }
 
     #[test]

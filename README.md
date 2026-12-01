@@ -181,8 +181,9 @@ can be changed in [Settings](#settings).
 The mouse works too. Click to select, double click to open, and click the
 top bar, any folder in its path, the sidebar and prompts. Shift-click or
 Ctrl-click marks. Right click opens a menu for the item, or for the folder
-on empty space. The wheel scrolls whatever is under it, the files or the
-preview.
+on empty space, with the key for each entry. Click an entry, or hold the
+right button, move to one and let go. The wheel scrolls whatever is under
+it, the files or the preview.
 
 With two or more tabs, a tab bar shows under the top bar. Click a tab to
 show it, or its `×` to close it. A middle click on a folder opens it in a new

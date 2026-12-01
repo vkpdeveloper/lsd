@@ -41,7 +41,7 @@ fn shown(action: Action, keys: &[Key]) -> String {
 }
 
 /// The first keys of `action` as hints show them, if it has any.
-fn key_of(map: &Keymap, action: Action) -> Option<String> {
+pub(super) fn key_of(map: &Keymap, action: Action) -> Option<String> {
     map.triggers(action).next().map(|t| shown(action, t))
 }
 

@@ -15,6 +15,7 @@ use rayon::prelude::*;
 mod apps;
 mod leftovers;
 mod personal;
+mod sites;
 
 use crate::df::history;
 use crate::df::tree::{self, Index};
@@ -797,7 +798,7 @@ struct OpenApp {
 
 /// The app that must be closed for the item named `item` to clear.
 fn open_app(item: &str) -> Option<&'static OpenApp> {
-    [OPEN_APPS, personal::OPEN_APPS]
+    [OPEN_APPS, personal::OPEN_APPS, sites::OPEN_APPS]
         .into_iter()
         .flatten()
         .find(|a| a.items.contains(&item))
@@ -1434,6 +1435,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     found.extend(docker());
     found.extend(apps::find(home, &roots));
     found.extend(personal::find(home, &roots));
+    found.extend(sites::find(home, &roots));
     found.extend(leftovers::find(home, &roots));
     found.extend(system_caches());
 

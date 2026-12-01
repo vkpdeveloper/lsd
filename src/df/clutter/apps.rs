@@ -14,6 +14,8 @@ use crate::df::access;
 
 /// Folder names Chromium and Electron rebuild on their own. Not Service
 /// Worker/ScriptCache: it holds extensions' code, and they break without it.
+/// Not Service Worker/CacheStorage either: sites keep what they need offline
+/// there, so it goes site by site with the rest of their data.
 const CHROMIUM_CACHES: &[&str] = &[
     "Cache",
     "Code Cache",
@@ -27,7 +29,6 @@ const CHROMIUM_CACHES: &[&str] = &[
     "component_crx_cache",
     "extensions_crx_cache",
     "Crashpad/completed",
-    "Service Worker/CacheStorage",
 ];
 
 /// Whether the app with data in `dir` is running. A browser holds its lock

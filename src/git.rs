@@ -160,7 +160,9 @@ impl Status {
                 }
                 // `1 XY sub mH mI mW hH hI path`
                 "1" => {
-                    let xy = rest.as_bytes();
+                    // Only the two status letters: the path later on the
+                    // line can hold a `D` too (README.md).
+                    let xy = &rest.as_bytes()[..rest.len().min(2)];
                     let change = if xy.first() == Some(&b'A') {
                         Change::Added
                     } else if xy.contains(&b'D') {
@@ -574,6 +576,7 @@ mod tests {
             "1 A. N... 000000 100644 100644 0000 3e75 staged.txt",
             "1 AM N... 000000 100644 100644 0000 3e75 staged and edited.txt",
             "1 .D N... 100644 100644 000000 587b 587b gone.txt",
+            "1 .M N... 100644 100644 100644 de98 de98 TODO.md",
             "2 R. N... 100644 100644 100644 c96f c96f R100 new name.txt",
             "old name.txt",
             "u UU N... 100644 100644 100644 100644 3281 351b e45c c.txt",
@@ -589,6 +592,7 @@ mod tests {
         assert_eq!(own("staged.txt"), Some(Mark::Own(Change::Added)));
         assert_eq!(own("staged and edited.txt"), Some(Mark::Own(Change::Added)));
         assert_eq!(own("gone.txt"), Some(Mark::Own(Change::Deleted)));
+        assert_eq!(own("TODO.md"), Some(Mark::Own(Change::Modified)));
         assert_eq!(own("new name.txt"), Some(Mark::Own(Change::Renamed)));
         assert_eq!(
             s.renames.get(&at("new name.txt")),

@@ -16,6 +16,7 @@ mod pics;
 mod sizes;
 mod table;
 mod tabs;
+mod tasks;
 mod theme;
 mod ui;
 mod undo;
@@ -421,6 +422,10 @@ impl Tui {
             Msg::Db(id, reply) => self.app.on_db(id, reply),
             Msg::Size(path, measured) => sizes::on_size(&mut self.app, path, measured),
             Msg::Find(reply) => find::on_reply(&mut self.app, reply),
+            Msg::Task(id, event) => {
+                tasks::on_event(&mut self.app, id, event);
+                true
+            }
             Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) | Msg::DbPreview(..) => true,
         }
     }

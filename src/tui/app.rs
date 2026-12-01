@@ -20,6 +20,7 @@ use super::menu::Menu;
 use super::sizes::Sizes;
 use super::table::{self, Table};
 use super::tabs::Tabs;
+use super::tasks::{self, Tasks};
 use super::undo::{self, Action, Journal, Note, Step};
 use super::work::{self, Done, Listing, Msg};
 use crate::entry::{Entry, Sort, SortKey};
@@ -272,6 +273,8 @@ pub struct App {
     pub journal: Journal,
     /// Folder sizes, measured in the background.
     pub sizes: Sizes,
+    /// Copies, moves and moves to the Trash, running or just finished.
+    pub tasks: Tasks,
     pub finder: Finder,
     pub quit: bool,
     /// Quit with `Q`: the folder is not written for `--cwd-file`, so the
@@ -350,6 +353,7 @@ impl App {
             arc: Archives::new(tx.clone()),
             journal: Journal::default(),
             sizes: Sizes::new(&tx),
+            tasks: Tasks::default(),
             finder: Finder::new(tx.clone()),
             quit: false,
             stay_put: false,
@@ -1098,68 +1102,11 @@ impl App {
         if cut {
             self.clip = None;
         }
-        let what = describe_items(&paths);
-        self.say(if cut {
-            format!("Moving {what}")
-        } else {
-            format!("Copying {what}")
-        });
-        work::run_op(&self.tx, move || {
-            // One item at a time, so what was done before an error can still
-            // be undone.
-            let mut done = Vec::new();
-            let mut failed = None;
-            for src in &paths {
-                let one = std::slice::from_ref(src);
-                let result = if cut {
-                    fsops::move_into(one, &dest)
-                } else {
-                    fsops::copy_into(one, &dest)
-                };
-                match result {
-                    Ok(new) => done.extend(new.into_iter().map(|new| (src.clone(), new))),
-                    Err(err) => {
-                        failed = Some(err);
-                        break;
-                    }
-                }
-            }
-            let select = done
-                .first()
-                .and_then(|(_, new)| new.file_name())
-                .map(|n| n.to_string_lossy().into_owned());
-            // An item moved into the folder it was in stayed put.
-            done.retain(|(src, new)| src != new);
-            let journal = (!done.is_empty()).then(|| {
-                let srcs: Vec<_> = done.iter().map(|(src, _)| src.clone()).collect();
-                let (kind, action) = if cut {
-                    let back = done.into_iter().map(|(src, new)| (new, src)).collect();
-                    ("move", Action::Move(back))
-                } else {
-                    (
-                        "copy",
-                        Action::Trash(done.into_iter().map(|(_, new)| new).collect()),
-                    )
-                };
-                Note::Did(Step {
-                    label: format!("{kind} of {}", describe_items(&srcs)),
-                    action,
-                })
-            });
-            match failed {
-                None => Done {
-                    text: format!("{} {what}", if cut { "Moved" } else { "Copied" }),
-                    error: false,
-                    select,
-                    journal,
-                },
-                Some(err) => Done {
-                    text: format!("Could not paste: {}", fsops::describe(&err)),
-                    error: true,
-                    select: None,
-                    journal,
-                },
-            }
+        let verb = if cut { "Moving" } else { "Copying" };
+        let title = format!("{verb} {}", describe_items(&paths));
+        // No message: the progress line says it, once the paste takes a while.
+        self.tasks.start(&self.tx, title, move |report| {
+            tasks::paste(&paths, &dest, cut, report)
         });
     }
 
@@ -1170,46 +1117,13 @@ impl App {
     }
 
     pub fn trash(&mut self, paths: Vec<PathBuf>) {
-        let what = describe_items(&paths);
+        let title = format!("Moving {} to the Trash", describe_items(&paths));
         self.mode = Mode::Normal;
         for p in &paths {
             self.marks.remove(p);
         }
-        work::run_op(&self.tx, move || {
-            // (in the Trash, where it was), for undo.
-            let mut done = Vec::new();
-            let mut failed = None;
-            for path in paths {
-                match fsops::trash(&path) {
-                    Ok(trashed) => done.push((trashed, path)),
-                    Err(err) => {
-                        failed = Some(err);
-                        break;
-                    }
-                }
-            }
-            let journal = (!done.is_empty()).then(|| {
-                let originals: Vec<_> = done.iter().map(|(_, path)| path.clone()).collect();
-                Note::Did(Step {
-                    label: format!("move to the Trash of {}", describe_items(&originals)),
-                    action: Action::PutBack(done),
-                })
-            });
-            match failed {
-                None => Done {
-                    text: format!("Moved {what} to the Trash"),
-                    error: false,
-                    select: None,
-                    journal,
-                },
-                Some(err) => Done {
-                    text: format!("Could not move to the Trash: {}", fsops::describe(&err)),
-                    error: true,
-                    select: None,
-                    journal,
-                },
-            }
-        });
+        self.tasks
+            .start(&self.tx, title, move |report| tasks::trash(&paths, report));
     }
 
     pub fn on_done(&mut self, done: Done) {
@@ -1503,7 +1417,7 @@ pub fn sort_label(sort: Sort) -> &'static str {
 }
 
 /// “photo.png” or "3 items".
-fn describe_items(paths: &[PathBuf]) -> String {
+pub(super) fn describe_items(paths: &[PathBuf]) -> String {
     match paths {
         [one] => format!(
             "“{}”",

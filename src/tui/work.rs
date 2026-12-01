@@ -42,6 +42,8 @@ pub enum Msg {
     DbPreview(super::db::PreviewKey, super::db::Look),
     Size(PathBuf, super::sizes::Measured),
     Find(super::find::Reply),
+    /// From a copy, move or move to the Trash, by task id.
+    Task(u64, super::tasks::Event),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.

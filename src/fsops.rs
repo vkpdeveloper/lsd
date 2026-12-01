@@ -5,12 +5,13 @@ mod trash;
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, FileTimes, Metadata};
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 /// Moves an item to the Trash (macOS) or the freedesktop trash (Linux).
 /// Returns where it went, so it can be put back.
@@ -28,20 +29,152 @@ pub fn untrashed(trashed: &Path) {
 /// Finder names ("a copy.txt", "a copy 2.txt"); a clash in another folder
 /// gives "a 2.txt". Folders are copied recursively, keeping permissions and
 /// modified times, and symlinks are copied as links. Returns the new paths.
-pub fn copy_into(srcs: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<PathBuf>> {
+/// An item stopped or failed partway is removed, so it is never left half copied.
+pub fn copy_into(srcs: &[PathBuf], dest_dir: &Path, watch: &mut Watch) -> io::Result<Vec<PathBuf>> {
     let dest_real = fs::canonicalize(dest_dir)?;
     srcs.iter()
-        .map(|src| copy_one(src, dest_dir, &dest_real).map_err(|err| about(src, err)))
+        .map(|src| copy_one(src, dest_dir, &dest_real, watch).map_err(|err| about(src, err)))
         .collect()
 }
 
 /// Moves items into `dest_dir`, renaming on clashes ("a 2.txt"). Returns the new paths.
 /// An item already in `dest_dir` stays where it is.
-pub fn move_into(srcs: &[PathBuf], dest_dir: &Path) -> io::Result<Vec<PathBuf>> {
+pub fn move_into(srcs: &[PathBuf], dest_dir: &Path, watch: &mut Watch) -> io::Result<Vec<PathBuf>> {
     let dest_real = fs::canonicalize(dest_dir)?;
     srcs.iter()
-        .map(|src| move_one(src, dest_dir, &dest_real).map_err(|err| about(src, err)))
+        .map(|src| move_one(src, dest_dir, &dest_real, watch).map_err(|err| about(src, err)))
         .collect()
+}
+
+/// How much there is to copy, or how much was copied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub bytes: u64,
+    /// Files and symlinks. Folders are not counted.
+    pub files: u64,
+}
+
+/// How far a copy or move has got.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub done: Size,
+    /// All there is to copy, when it could be measured in time.
+    pub total: Option<Size>,
+    /// The name of the file being copied.
+    pub file: String,
+}
+
+/// Follows a copy or a move: `report` hears how far it got at the start of
+/// every file and after every chunk of one, and stops it by returning false.
+pub struct Watch<'a> {
+    pub progress: Progress,
+    report: Box<dyn FnMut(&Progress) -> bool + 'a>,
+    stopped: bool,
+}
+
+/// Files are copied this much at a time, so a large one reports as it goes
+/// and can be stopped partway.
+const CHUNK: u64 = 4 << 20;
+
+impl<'a> Watch<'a> {
+    pub fn new(report: impl FnMut(&Progress) -> bool + 'a) -> Watch<'a> {
+        Watch {
+            progress: Progress::default(),
+            report: Box::new(report),
+            stopped: false,
+        }
+    }
+
+    /// Nobody is watching, and nothing stops.
+    pub fn quiet() -> Watch<'static> {
+        Watch::new(|_| true)
+    }
+
+    /// Whether `report` said to stop. Once it has, it stays stopped.
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Reports, and returns false once told to stop.
+    pub fn go_on(&mut self) -> bool {
+        if !self.stopped && !(self.report)(&self.progress) {
+            self.stopped = true;
+        }
+        !self.stopped
+    }
+
+    fn tell(&mut self) -> io::Result<()> {
+        if self.go_on() {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::Interrupted, "Stopped."))
+        }
+    }
+
+    fn start_file(&mut self, path: &Path) -> io::Result<()> {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        self.progress.file = name.to_string_lossy().into_owned();
+        self.tell()
+    }
+
+    fn wrote(&mut self, bytes: u64) -> io::Result<()> {
+        self.progress.done.bytes += bytes;
+        self.tell()
+    }
+
+    /// A file is done, with `bytes` more than `wrote` already counted.
+    fn file_done(&mut self, bytes: u64) {
+        self.progress.done.bytes += bytes;
+        self.progress.done.files += 1;
+    }
+}
+
+/// What copying `paths` takes: their bytes and files, inside folders too,
+/// symlinks not followed, the way the copy counts them. Gives up with None at
+/// `until`, so a huge tree doesn't hold up the copy, or when `watch` says to
+/// stop. What can't be read isn't counted; the copy itself reports it.
+pub fn measure(paths: &[PathBuf], until: Instant, watch: &mut Watch) -> Option<Size> {
+    let mut size = Size::default();
+    let mut dirs = Vec::new();
+    let mut seen = 0u32;
+    let mut count = |path: PathBuf, meta: &Metadata, dirs: &mut Vec<PathBuf>| {
+        let kind = meta.file_type();
+        if kind.is_dir() {
+            dirs.push(path);
+        } else if kind.is_file() {
+            size.bytes += meta.len();
+            size.files += 1;
+        } else if kind.is_symlink() {
+            size.files += 1;
+        }
+    };
+    for path in paths {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            count(path.clone(), &meta, &mut dirs);
+        }
+    }
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if let Ok(meta) = entry.metadata() {
+                count(entry.path(), &meta, &mut dirs);
+            }
+            seen += 1;
+            if seen.is_multiple_of(256) && (Instant::now() >= until || !watch.go_on()) {
+                return None;
+            }
+        }
+    }
+    Some(size)
+}
+
+/// Whether moving `src` into `dest_dir` means copying it. A move within one
+/// volume is a rename, which is instant.
+pub fn crosses_devices(src: &Path, dest_dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(src), fs::metadata(dest_dir)) {
+        (Ok(a), Ok(b)) => a.dev() != b.dev(),
+        _ => false,
+    }
 }
 
 /// Renames in place. Refuses to overwrite an existing item.
@@ -74,17 +207,27 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
 
 /// Moves `src` to exactly `dest`, which must not exist yet, across volumes too.
 pub fn move_to(src: &Path, dest: &Path) -> io::Result<()> {
+    move_item(src, dest, &mut Watch::quiet())
+}
+
+fn move_item(src: &Path, dest: &Path, watch: &mut Watch) -> io::Result<()> {
     match rename_noreplace(src, dest) {
         Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-            let meta = fs::symlink_metadata(src)?;
-            copy_item(src, dest, &meta)?;
-            if meta.is_dir() {
-                fs::remove_dir_all(src)
-            } else {
-                fs::remove_file(src)
-            }
+            copy_then_remove(src, dest, watch)
         }
         result => result,
+    }
+}
+
+/// A move to another volume. Stopped or failed while copying, the original
+/// stays whole and the copy goes.
+fn copy_then_remove(src: &Path, dest: &Path, watch: &mut Watch) -> io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    copy_item(src, dest, &meta, watch)?;
+    if meta.is_dir() {
+        fs::remove_dir_all(src)
+    } else {
+        fs::remove_file(src)
     }
 }
 
@@ -154,14 +297,19 @@ pub fn describe(err: &io::Error) -> String {
     }
 }
 
-fn copy_one(src: &Path, dest_dir: &Path, dest_real: &Path) -> io::Result<PathBuf> {
+fn copy_one(
+    src: &Path,
+    dest_dir: &Path,
+    dest_real: &Path,
+    watch: &mut Watch,
+) -> io::Result<PathBuf> {
     let (src_real, name) = locate(src)?;
     let meta = fs::symlink_metadata(src)?;
     if meta.is_dir() && dest_real.starts_with(&src_real) {
         return Err(invalid("A folder can't be copied into itself."));
     }
     let (stem, ext) = split_name(name, meta.is_dir());
-    let copy = |dest: &Path| copy_item(src, dest, &meta);
+    let copy = |dest: &Path| copy_item(src, dest, &meta, watch);
     if src_real.parent() == Some(dest_real) {
         first_free(dest_dir, |n| copy_name(stem, ext, n), copy)
     } else {
@@ -169,7 +317,12 @@ fn copy_one(src: &Path, dest_dir: &Path, dest_real: &Path) -> io::Result<PathBuf
     }
 }
 
-fn move_one(src: &Path, dest_dir: &Path, dest_real: &Path) -> io::Result<PathBuf> {
+fn move_one(
+    src: &Path,
+    dest_dir: &Path,
+    dest_real: &Path,
+    watch: &mut Watch,
+) -> io::Result<PathBuf> {
     let (src_real, name) = locate(src)?;
     // Like dropping an item on the folder it is already in: nothing to do.
     if src_real.parent() == Some(dest_real) {
@@ -183,7 +336,7 @@ fn move_one(src: &Path, dest_dir: &Path, dest_real: &Path) -> io::Result<PathBuf
     first_free(
         dest_dir,
         |n| numbered(stem, ext, n),
-        |dest| move_to(src, dest),
+        |dest| move_item(src, dest, watch),
     )
 }
 
@@ -268,18 +421,18 @@ fn strip_copy_suffix(stem: &[u8]) -> &[u8] {
 
 /// Copies `src` to `dest`, which must not exist yet; if it does, fails with
 /// `AlreadyExists` and leaves it alone. A folder that fails partway is removed.
-fn copy_item(src: &Path, dest: &Path, meta: &Metadata) -> io::Result<()> {
+fn copy_item(src: &Path, dest: &Path, meta: &Metadata, watch: &mut Watch) -> io::Result<()> {
     if !meta.is_dir() {
-        return copy_leaf(src, dest, meta);
+        return copy_leaf(src, dest, meta, watch);
     }
     fs::create_dir(dest)?;
-    copy_dir(src, dest, meta).inspect_err(|_| {
+    copy_dir(src, dest, meta, watch).inspect_err(|_| {
         let _ = fs::remove_dir_all(dest);
     })
 }
 
 /// Fills the new, empty folder `dest` with the contents of `src`.
-fn copy_dir(src: &Path, dest: &Path, meta: &Metadata) -> io::Result<()> {
+fn copy_dir(src: &Path, dest: &Path, meta: &Metadata, watch: &mut Watch) -> io::Result<()> {
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let meta = entry.metadata()?;
@@ -287,9 +440,9 @@ fn copy_dir(src: &Path, dest: &Path, meta: &Metadata) -> io::Result<()> {
         let kind = meta.file_type();
         if kind.is_dir() {
             fs::create_dir(&to)?;
-            copy_dir(&from, &to, &meta)?;
+            copy_dir(&from, &to, &meta, watch)?;
         } else if kind.is_file() || kind.is_symlink() {
-            copy_leaf(&from, &to, &meta)?;
+            copy_leaf(&from, &to, &meta, watch)?;
         }
         // Sockets, pipes and devices are skipped: they are endpoints, not
         // content, and reading one could block forever.
@@ -303,31 +456,51 @@ fn copy_dir(src: &Path, dest: &Path, meta: &Metadata) -> io::Result<()> {
 }
 
 /// Copies a file, or a symlink as a link, to `dest`, which must not exist.
-fn copy_leaf(src: &Path, dest: &Path, meta: &Metadata) -> io::Result<()> {
+fn copy_leaf(src: &Path, dest: &Path, meta: &Metadata, watch: &mut Watch) -> io::Result<()> {
+    watch.start_file(src)?;
+    let kind = meta.file_type();
+    // Symlinks count as files of no bytes, the way `measure` counts them.
+    let bytes = if kind.is_file() { meta.len() } else { 0 };
     #[cfg(target_os = "macos")]
     if clone_file(src, dest)? {
+        // Instant, so it all counts at once.
+        watch.file_done(bytes);
         return Ok(());
     }
-    let kind = meta.file_type();
     if kind.is_symlink() {
-        return symlink(fs::read_link(src)?, dest);
+        symlink(fs::read_link(src)?, dest)?;
+        watch.file_done(0);
+        return Ok(());
     }
     if !kind.is_file() {
         return Err(invalid("Special files can't be copied."));
     }
-    let mut from = File::open(src)?;
+    let from = File::open(src)?;
     let mut to = File::options()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(dest)?;
-    // On Linux this is copy_file_range, which shares blocks on Btrfs and XFS.
-    io::copy(&mut from, &mut to)
-        .and_then(|_| to.set_times(times(meta)?))
+    copy_data(&from, &mut to, watch)
+        .and_then(|()| to.set_times(times(meta)?))
         .and_then(|()| to.set_permissions(meta.permissions()))
         .inspect_err(|_| {
             let _ = fs::remove_file(dest);
-        })
+        })?;
+    watch.file_done(0);
+    Ok(())
+}
+
+/// Copies the contents a chunk at a time, telling `watch` after each. On
+/// Linux each chunk is a copy_file_range, which shares blocks on Btrfs and XFS.
+fn copy_data(from: &File, to: &mut File, watch: &mut Watch) -> io::Result<()> {
+    loop {
+        let n = io::copy(&mut Read::take(from, CHUNK), to)?;
+        if n == 0 {
+            return Ok(());
+        }
+        watch.wrote(n)?;
+    }
 }
 
 /// Clones a file or symlink on APFS: instant, shares blocks, and keeps all
@@ -587,15 +760,15 @@ pub(crate) mod tests {
         fs::write(&file, "x").unwrap();
         fs::create_dir(dir.join("pics.2024")).unwrap();
 
-        let first = copy_into(std::slice::from_ref(&file), dir).unwrap();
-        let second = copy_into(std::slice::from_ref(&file), dir).unwrap();
+        let first = copy_into(std::slice::from_ref(&file), dir, &mut Watch::quiet()).unwrap();
+        let second = copy_into(std::slice::from_ref(&file), dir, &mut Watch::quiet()).unwrap();
         assert_eq!(first, [dir.join("a copy.txt")]);
         assert_eq!(second, [dir.join("a copy 2.txt")]);
         // Copying a copy continues the sequence.
-        let third = copy_into(&[dir.join("a copy.txt")], dir).unwrap();
+        let third = copy_into(&[dir.join("a copy.txt")], dir, &mut Watch::quiet()).unwrap();
         assert_eq!(third, [dir.join("a copy 3.txt")]);
         // A dot in a folder name is not an extension.
-        let folder = copy_into(&[dir.join("pics.2024")], dir).unwrap();
+        let folder = copy_into(&[dir.join("pics.2024")], dir, &mut Watch::quiet()).unwrap();
         assert_eq!(folder, [dir.join("pics.2024 copy")]);
         assert_eq!(fs::read_to_string(dir.join("a copy 2.txt")).unwrap(), "x");
     }
@@ -609,7 +782,7 @@ pub(crate) mod tests {
         fs::write(src.join(".env"), "new").unwrap();
         fs::write(dest.join(".env"), "old").unwrap();
 
-        let copied = copy_into(&[src.join(".env")], &dest).unwrap();
+        let copied = copy_into(&[src.join(".env")], &dest, &mut Watch::quiet()).unwrap();
         assert_eq!(copied, [dest.join(".env 2")]);
         assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "old");
         assert_eq!(fs::read_to_string(dest.join(".env 2")).unwrap(), "new");
@@ -686,7 +859,7 @@ pub(crate) mod tests {
         fs::set_permissions(src.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
         set_old(&src);
 
-        let copied = copy_into(std::slice::from_ref(&src), &dest).unwrap();
+        let copied = copy_into(std::slice::from_ref(&src), &dest, &mut Watch::quiet()).unwrap();
         let copy = dest.join("project");
         assert_eq!(copied, std::slice::from_ref(&copy));
 
@@ -714,9 +887,11 @@ pub(crate) mod tests {
         let folder = tmp.path().join("folder");
         fs::create_dir_all(folder.join("inner")).unwrap();
         for dest in [folder.clone(), folder.join("inner")] {
-            let err = copy_into(std::slice::from_ref(&folder), &dest).unwrap_err();
+            let err =
+                copy_into(std::slice::from_ref(&folder), &dest, &mut Watch::quiet()).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-            let err = move_into(std::slice::from_ref(&folder), &dest).unwrap_err();
+            let err =
+                move_into(std::slice::from_ref(&folder), &dest, &mut Watch::quiet()).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         }
         assert_eq!(names(&folder), ["inner"]);
@@ -733,7 +908,12 @@ pub(crate) mod tests {
         fs::write(src.join("album/track.mp3"), "t").unwrap();
         fs::write(dest.join("song.mp3"), "old").unwrap();
 
-        let moved = move_into(&[src.join("song.mp3"), src.join("album")], &dest).unwrap();
+        let moved = move_into(
+            &[src.join("song.mp3"), src.join("album")],
+            &dest,
+            &mut Watch::quiet(),
+        )
+        .unwrap();
         assert_eq!(moved, [dest.join("song 2.mp3"), dest.join("album")]);
         assert!(names(&src).is_empty());
         assert_eq!(fs::read_to_string(dest.join("song.mp3")).unwrap(), "old");
@@ -744,7 +924,7 @@ pub(crate) mod tests {
         );
 
         // Moving into the folder it is already in changes nothing.
-        let same = move_into(&[dest.join("song.mp3")], &dest).unwrap();
+        let same = move_into(&[dest.join("song.mp3")], &dest, &mut Watch::quiet()).unwrap();
         assert_eq!(same, [dest.join("song.mp3")]);
         assert_eq!(names(&dest), ["album", "song 2.mp3", "song.mp3"]);
     }
@@ -767,7 +947,7 @@ pub(crate) mod tests {
         fs::write(folder.join("f"), "data").unwrap();
         symlink("f", folder.join("l")).unwrap();
 
-        let moved = move_into(std::slice::from_ref(&folder), &dest);
+        let moved = move_into(std::slice::from_ref(&folder), &dest, &mut Watch::quiet());
         let data = fs::read_to_string(dest.join("folder/f"));
         let link = fs::read_link(dest.join("folder/l"));
         fs::remove_dir_all(&dest).unwrap();
@@ -775,6 +955,113 @@ pub(crate) mod tests {
         assert_eq!(moved.unwrap(), [dest.join("folder")]);
         assert_eq!(data.unwrap(), "data");
         assert_eq!(link.unwrap(), Path::new("f"));
+        assert!(!folder.exists());
+    }
+
+    /// `/dev` is a file system of its own on macOS and Linux.
+    #[test]
+    fn only_a_move_to_another_volume_is_a_copy() {
+        let tmp = TempDir::new();
+        let file = tmp.path().join("a");
+        fs::write(&file, "x").unwrap();
+        fs::create_dir(tmp.path().join("b")).unwrap();
+        assert!(!crosses_devices(&file, &tmp.path().join("b")));
+        let dev = Path::new("/dev");
+        if fs::metadata(dev).unwrap().dev() != fs::metadata(tmp.path()).unwrap().dev() {
+            assert!(crosses_devices(&file, dev));
+        }
+    }
+
+    const NEVER: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn copies_count_every_byte_and_file_they_measured() {
+        let tmp = TempDir::new();
+        let src = tmp.path().join("project");
+        let dest = tmp.path().join("backup");
+        fs::create_dir_all(src.join("sub/deeper")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(src.join("a"), "12345").unwrap();
+        fs::write(src.join("sub/deeper/b"), vec![7; 1000]).unwrap();
+        fs::write(src.join("empty"), "").unwrap();
+        symlink("a", src.join("link")).unwrap();
+
+        let mut reports = Vec::new();
+        let mut watch = Watch::new(|p| {
+            reports.push(p.done);
+            true
+        });
+        let total = measure(
+            std::slice::from_ref(&src),
+            Instant::now() + NEVER,
+            &mut watch,
+        );
+        // Symlinks count as files with no bytes, folders not at all.
+        assert_eq!(
+            total,
+            Some(Size {
+                bytes: 1005,
+                files: 4
+            })
+        );
+        watch.progress.total = total;
+        copy_into(std::slice::from_ref(&src), &dest, &mut watch).unwrap();
+        assert_eq!(Some(watch.progress.done), total);
+        drop(watch);
+        // At least one report as each file starts, never going back.
+        assert!(reports.len() >= 4);
+        assert!(reports.windows(2).all(|w| w[0].bytes <= w[1].bytes));
+    }
+
+    #[test]
+    fn large_files_report_each_chunk_and_stop_partway() {
+        let tmp = TempDir::new();
+        let src = tmp.path().join("big");
+        let len = 2 * CHUNK + 5;
+        fs::write(&src, vec![1u8; len as usize]).unwrap();
+        let open = || File::open(&src).unwrap();
+        let create = |name: &str| File::create(tmp.path().join(name)).unwrap();
+
+        let mut seen = Vec::new();
+        let mut watch = Watch::new(|p| {
+            seen.push(p.done.bytes);
+            true
+        });
+        copy_data(&open(), &mut create("copy"), &mut watch).unwrap();
+        drop(watch);
+        assert_eq!(seen, [CHUNK, 2 * CHUNK, len]);
+        assert_eq!(fs::metadata(tmp.path().join("copy")).unwrap().len(), len);
+
+        let mut watch = Watch::new(|p| p.done.bytes < CHUNK);
+        let err = copy_data(&open(), &mut create("stopped"), &mut watch).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(watch.stopped());
+        assert_eq!(watch.progress.done.bytes, CHUNK);
+    }
+
+    /// What a move does when the rename fails because the destination is on
+    /// another volume.
+    #[test]
+    fn a_move_to_another_volume_stops_cleanly_or_copies_then_removes() {
+        let tmp = TempDir::new();
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("1"), "one").unwrap();
+        fs::write(folder.join("2"), "two").unwrap();
+        let dest = tmp.path().join("moved");
+
+        // Stopped after the first file: the original stays whole, and the
+        // half-made copy goes.
+        let mut watch = Watch::new(|p| p.done.files < 1);
+        let err = copy_then_remove(&folder, &dest, &mut watch).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!dest.exists());
+        assert_eq!(names(&folder), ["1", "2"]);
+
+        let mut watch = Watch::quiet();
+        copy_then_remove(&folder, &dest, &mut watch).unwrap();
+        assert_eq!(watch.progress.done, Size { bytes: 6, files: 2 });
+        assert_eq!(names(&dest), ["1", "2"]);
         assert!(!folder.exists());
     }
 

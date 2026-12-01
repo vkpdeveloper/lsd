@@ -18,6 +18,7 @@ use super::hints;
 use super::menu;
 use super::pics::Pics;
 use super::tabs;
+use super::tasks;
 use super::theme::Theme;
 use super::views;
 use super::work::Loader;
@@ -165,6 +166,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     }
     menu::draw(buf, area, app, cx.th);
     extract::draw(buf, area, app, cx.th);
+    tasks::draw(buf, area, app, cx.th);
     if matches!(app.mode, Mode::Find) {
         find::draw(buf, area, app, cx);
     }
@@ -487,6 +489,10 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
     let (x, y) = (area.x + 2, area.y);
     let w = area.width.saturating_sub(4);
+    // The task list takes every key while open, whatever the mode.
+    if app.tasks.is_open() {
+        return tasks::list_keys(buf, x, y, w, app, th);
+    }
     match &app.mode {
         Mode::Normal | Mode::Visual(_) => hints::browse(buf, area, app, cx),
         Mode::Confirm(paths) => {

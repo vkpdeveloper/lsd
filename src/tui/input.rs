@@ -17,6 +17,7 @@ use super::git;
 use super::menu;
 use super::table::Outcome;
 use super::tabs;
+use super::tasks;
 use crate::archive;
 
 /// Last left click, for double clicks.
@@ -189,6 +190,12 @@ fn key(app: &mut App, k: KeyEvent) {
         matches!(&app.mode, Mode::Table(t) if t.dirty()) || matches!(app.mode, Mode::Db(_));
     if ctrl && k.code == KeyCode::Char('c') && !unsaved {
         app.quit = true;
+        return;
+    }
+    // Before the message clears, so closing the list shows what a task
+    // that ended meanwhile said.
+    if app.tasks.is_open() {
+        tasks::key(app, k);
         return;
     }
     // A message stays until the next key.
@@ -629,6 +636,7 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
             };
             app.start_bulk_rename(paths);
         }
+        (None, Char('w'), false) => app.tasks.open(),
         (None, Char('u'), false) => app.undo(false),
         (None, Char('r'), true) => app.undo(true),
         (None, Char('m'), false) => {
@@ -854,6 +862,9 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
     }
     if matches!(app.mode, Mode::Find) {
         return find::mouse(app, m);
+    }
+    if app.tasks.is_open() {
+        return tasks::mouse(app, m);
     }
     let pos = Position::new(m.column, m.row);
     let hit = app

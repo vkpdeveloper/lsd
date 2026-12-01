@@ -157,6 +157,7 @@ or `y`, and a panel lists the keys that can follow. `Esc` cancels.
 | `a` | New folder |
 | `X` | Extract an archive. See [Archives](#archives) |
 | `D` `Delete` | Move to the Trash |
+| `w` | Tasks: copies, moves and moves to the Trash, with their progress. `x` stops the selected one, `Esc` closes |
 | `u` `Ctrl-r` | Undo, redo. See [Undo](#undo) |
 | `Space` | Quick Look |
 | `gd` `gD` | Focus the diff in the preview pane, show it full screen. See [Git](#git) |
@@ -208,6 +209,8 @@ archive and moving to the Trash.
 - Undoing a new folder removes it, or moves it to the Trash if something is in
   it now.
 - Undoing a move to the Trash puts the items back where they were.
+- A paste or a move to the Trash you stop with `w` and `x` keeps the items it
+  finished, and `u` undoes those. The item it was on is left as it was.
 
 After an operation, the bottom line says what was done next to `u Undo`,
 until the next key. If the files changed since, for example an item was

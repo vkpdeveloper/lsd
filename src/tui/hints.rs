@@ -18,7 +18,7 @@ use ratatui::widgets::{Clear, Widget};
 use super::app::{App, Hit, Mode};
 use super::theme::Theme;
 use super::ui::{self, Ctx, fill, keys, keys_at, keys_width, text, text_right};
-use super::{db, extract, table};
+use super::{db, extract, table, tasks};
 use crate::entry::Entry;
 use crate::git::Status;
 use crate::glyph::Icons;
@@ -100,6 +100,7 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Delete", "Move to Trash"),
             ("u", "Undo"),
             ("Ctrl-r", "Redo"),
+            ("w", "Copies and moves in progress"),
             ("O", ui::REVEAL),
         ],
     ),
@@ -199,7 +200,8 @@ pub fn browse(buf: &mut Buffer, area: Rect, app: &mut App, cx: &Ctx) {
         Some(s) if !visual => Some((s.text.clone(), s.error, s.undo)),
         _ => None,
     };
-    let busy = said.is_none() && !visual && app.arc.busy();
+    // Copies and moves first: the footer has room for one progress line.
+    let busy = said.is_none() && !visual && (app.tasks.busy() || app.arc.busy());
     let (selected, pairs) = suggest(app, cx.git.as_deref(), tools());
     let undo_w = |undo: bool| if undo { 3 + keys_width(UNDO) } else { 0 };
     let need = match &said {
@@ -246,6 +248,7 @@ pub fn browse(buf: &mut Buffer, area: Rect, app: &mut App, cx: &Ctx) {
                 app.hits.push((rect, Hit::Key(KeyCode::Char('u'))));
             }
         }
+        None if busy && app.tasks.busy() => tasks::progress(buf, x, y, w, app, th),
         None if busy => extract::progress(buf, x, y, w, app, th),
         None => {
             let mut at = x;
@@ -494,9 +497,9 @@ fn chip_style(th: &Theme) -> Style {
 
 // Panels
 
-/// The surface of the key panels: the soft background, without the bold the
-/// plain theme gives it.
-fn surface(th: &Theme) -> Style {
+/// The surface of the key panels and the task list: the soft background,
+/// without the bold the plain theme gives it.
+pub fn surface(th: &Theme) -> Style {
     Style {
         bg: th.soft.bg,
         ..Style::new()
@@ -1014,10 +1017,13 @@ mod tests {
         assert_eq!(chip(&again, Icons::None).unwrap().paste, None);
     }
 
+    /// The end of the next job, whether a plain one or a task (copy, move,
+    /// Trash).
     fn next_done(rx: &Receiver<Msg>) -> Done {
         loop {
-            if let Msg::Done(done) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
-                return done;
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Msg::Done(done) | Msg::Task(_, tasks::Event::Done(done)) => return done,
+                _ => {}
             }
         }
     }
@@ -1049,7 +1055,7 @@ mod tests {
         fs::create_dir(tmp.path().join("docs")).unwrap();
         fs::create_dir(tmp.path().join("src")).unwrap();
         let (mut app, _rx) = browse_in(tmp.path());
-        let th = Theme::new(None, None, false);
+        let th = Theme::detect(None, false);
         let line = |app: &App| {
             let area = Rect::new(0, 0, 60, 1);
             let mut buf = Buffer::empty(area);

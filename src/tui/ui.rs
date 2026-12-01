@@ -95,7 +95,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         body.height -= 1;
     }
 
-    if app.sidebar && body.width >= 72 {
+    // With the keys in it, the sidebar shows even when hidden or a bit narrow.
+    let focused = matches!(app.mode, Mode::Sidebar(_)) && body.width >= SIDEBAR_W * 2;
+    if (app.sidebar && body.width >= 72) || focused {
         sidebar(
             buf,
             Rect {
@@ -250,40 +252,74 @@ fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
 fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
     vline(buf, area.right() - 1, area, th.faint);
-    let mut y = area.y + 1;
-    let sections = [
-        ("Favorites", app.favorites.clone()),
-        ("Locations", app.locations.clone()),
-    ];
-    for (title, places) in sections {
-        if places.is_empty() || y >= area.bottom() {
-            continue;
+    enum Row {
+        Title(&'static str),
+        Place(usize),
+        Gap,
+    }
+    let mut rows = Vec::new();
+    let mut i = 0;
+    for (title, n) in [
+        ("Favorites", app.favorites.len()),
+        ("Locations", app.locations.len()),
+    ] {
+        if n > 0 {
+            rows.push(Row::Title(title));
+            rows.extend((i..i + n).map(Row::Place));
+            rows.push(Row::Gap);
+            i += n;
         }
-        text(buf, area.x + 2, y, title, area.width - 3, th.dim);
-        y += 1;
-        for place in places {
-            if y >= area.bottom() {
-                break;
+    }
+    let places: Vec<Place> = app
+        .favorites
+        .iter()
+        .chain(&app.locations)
+        .cloned()
+        .collect();
+    let picked = match app.mode {
+        Mode::Sidebar(at) => Some(at),
+        _ => None,
+    };
+    // Scrolled only when the picked place would be below the bottom.
+    let height = area.height.saturating_sub(1) as usize;
+    let skip = picked
+        .and_then(|at| {
+            rows.iter()
+                .position(|r| matches!(r, Row::Place(i) if *i == at))
+        })
+        .map_or(0, |r| (r + 1).saturating_sub(height));
+    for (y, row) in (area.y + 1..area.bottom()).zip(rows.iter().skip(skip)) {
+        let (i, place) = match row {
+            Row::Title(title) => {
+                text(buf, area.x + 2, y, title, area.width - 3, th.dim);
+                continue;
             }
-            let row = Rect::new(area.x + 1, y, area.width - 2, 1);
-            let here = place.path == app.cwd;
-            let mut x = row.x + 1;
-            if cx.icons == Icons::Nerd {
-                let style = if here { th.accent } else { th.dim };
-                text(buf, x, y, place_glyph(place.kind), 1, style);
-                x += 2;
-            }
-            let name = fmt::ellipsize_end(&place.name, (row.right() - x - 1) as usize);
-            let style = if here {
-                th.accent.add_modifier(Modifier::BOLD)
-            } else {
-                Style::new()
-            };
-            text(buf, x, y, &name, row.right() - x, style);
-            app.hits.push((row, Hit::Go(place.path.clone())));
-            y += 1;
+            Row::Place(i) => (*i, &places[*i]),
+            Row::Gap => continue,
+        };
+        let row = Rect::new(area.x + 1, y, area.width - 2, 1);
+        let here = place.path == app.cwd;
+        let bold = if here {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        };
+        let (glyph, name_style) = if picked == Some(i) {
+            fill(buf, row, th.sel);
+            (th.sel, th.sel.add_modifier(bold))
+        } else if here {
+            (th.accent, th.accent.add_modifier(bold))
+        } else {
+            (th.dim, Style::new())
+        };
+        let mut x = row.x + 1;
+        if cx.icons == Icons::Nerd {
+            text(buf, x, y, place_glyph(place.kind), 1, glyph);
+            x += 2;
         }
-        y += 1;
+        let name = fmt::ellipsize_end(&place.name, (row.right() - x - 1) as usize);
+        text(buf, x, y, &name, row.right() - x, name_style);
+        app.hits.push((row, Hit::Go(place.path.clone())));
     }
 }
 
@@ -461,6 +497,14 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         Mode::Extract(_) => extract::hints(buf, x, y, w, app, th),
         Mode::Filter => keys(buf, x, y, w, &[("Enter", "Done"), ("Esc", "Clear")], th),
         Mode::Find => keys(buf, x, y, w, &find::hints(&app.finder), th),
+        Mode::Sidebar(_) => keys(
+            buf,
+            x,
+            y,
+            w,
+            &[("j k", "Move"), ("Enter", "Go"), ("Esc", "Back")],
+            th,
+        ),
         Mode::Diff { .. } => keys(
             buf,
             x,
@@ -563,6 +607,7 @@ const HELP: &[(&str, &str)] = &[
     ("-  Backspace", "Enclosing folder"),
     ("Ctrl-o  Ctrl-i", "Back, forward"),
     ("~", "Home"),
+    ("gs", "Pick a place in the sidebar"),
     ("gg  G", "First, last"),
     ("Ctrl-d  Ctrl-u", "Half page down, up"),
     ("PgDn  PgUp", "Page down, up"),

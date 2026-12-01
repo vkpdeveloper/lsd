@@ -137,6 +137,7 @@ list inside lsd.
 | `-` `Backspace` | Enclosing folder |
 | `Ctrl-o` `Ctrl-i`, `[` `]` | Back, forward |
 | `~` | Home |
+| `gs` | Pick a place in the sidebar: `j` `k` move, `Enter` goes there, `Esc` comes back |
 | `yy` `dd` `p` | Copy, cut, paste. `x` cuts too |
 | `v` `V` | Select a range, then `y`, `d` or `D`. `o` jumps to the other end |
 | `m` | Mark. `yy`, `dd` and `D` act on marked items |

@@ -161,6 +161,7 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Help => app.mode = Mode::Normal,
         Mode::QuickLook => quick_look(app, k),
         Mode::Diff { .. } => git::key(app, k),
+        Mode::Sidebar(_) => sidebar(app, k),
         Mode::Table(t) => {
             if let Outcome::Leave { saved } = t.key(k) {
                 app.mode = Mode::Normal;
@@ -463,6 +464,11 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
         (Some('g'), Char('x'), _) => app.open_default(),
         (Some('g'), Char('d'), _) => git::focus(app, false),
         (Some('g'), Char('D'), _) => git::focus(app, true),
+        (Some('g'), Char('s'), _) => {
+            // Starting at the place you're in, else the first.
+            let mut places = app.favorites.iter().chain(&app.locations);
+            app.mode = Mode::Sidebar(places.position(|p| p.path == app.cwd).unwrap_or(0));
+        }
         (None, Backspace, _) | (None, Char('-'), false) => {
             for _ in 0..times {
                 app.parent();
@@ -741,6 +747,27 @@ fn quick_look(app: &mut App, k: KeyEvent) {
     }
 }
 
+/// Keys in the sidebar, after `gs`.
+fn sidebar(app: &mut App, k: KeyEvent) {
+    let Mode::Sidebar(at) = app.mode else {
+        return;
+    };
+    let last = (app.favorites.len() + app.locations.len()).saturating_sub(1);
+    match k.code {
+        KeyCode::Down | KeyCode::Char('j') => app.mode = Mode::Sidebar((at + 1).min(last)),
+        KeyCode::Up | KeyCode::Char('k') => app.mode = Mode::Sidebar(at.saturating_sub(1)),
+        KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+            app.mode = Mode::Normal;
+            let place = app.favorites.iter().chain(&app.locations).nth(at);
+            if let Some(path) = place.map(|p| p.path.clone()) {
+                app.go(path);
+            }
+        }
+        KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => app.mode = Mode::Normal,
+        _ => {}
+    }
+}
+
 fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
     // With capture off the terminal sends none, but a sequence can still be
     // typed or pasted in.
@@ -813,7 +840,7 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 Mode::Rename(_) => app.commit_rename(),
                 Mode::Filter | Mode::Command(_) => app.mode = Mode::Normal,
                 Mode::Visual(_) => app.end_visual(true),
-                Mode::Diff { .. } => app.mode = Mode::Normal,
+                Mode::Diff { .. } | Mode::Sidebar(_) => app.mode = Mode::Normal,
                 _ => {}
             }
             let Some(hit) = hit else { return true };
@@ -938,6 +965,7 @@ mod tests {
 
     use super::*;
     use crate::entry::{Entry, Sort};
+    use crate::places::{Place, PlaceKind};
     use crate::tui::work::Listing;
 
     const DIR: &str = "/lsd-input-test";
@@ -1126,6 +1154,25 @@ mod tests {
         assert_eq!(app.sel, 4);
         press(&mut app, "N");
         assert_eq!(app.sel, 1);
+    }
+
+    #[test]
+    fn sidebar_keys() {
+        let mut app = app(&["a"]);
+        let place = |name: &str| Place {
+            name: name.into(),
+            path: PathBuf::from("/").join(name),
+            kind: PlaceKind::Home,
+        };
+        app.favorites = vec![place("one"), place("two")];
+        app.locations = vec![place("three")];
+        press(&mut app, "gsjjj<CR>");
+        assert_eq!(app.cwd, Path::new("/three"), "stops at the last place");
+        assert!(matches!(app.mode, Mode::Normal));
+        press(&mut app, "gsk<Esc>");
+        assert_eq!(app.cwd, Path::new("/three"), "Esc leaves without going");
+        press(&mut app, "gskl");
+        assert_eq!(app.cwd, Path::new("/two"), "starts at the place you're in");
     }
 
     #[test]

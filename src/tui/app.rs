@@ -84,6 +84,9 @@ pub enum Mode {
     Diff {
         full: bool,
     },
+    /// Keys move through the sidebar (`gs`). The number is the place picked,
+    /// counting Favorites, then Locations.
+    Sidebar(usize),
     /// A CSV or TSV file, full screen.
     Table(Box<Table>),
     /// A SQLite database, full screen.

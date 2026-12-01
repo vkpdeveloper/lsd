@@ -134,9 +134,8 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let tile_h = box_h + 3;
     let inner = Rect {
         x: area.x + 1,
-        y: area.y + 1,
         width: area.width.saturating_sub(2),
-        height: area.height.saturating_sub(1),
+        ..area
     };
     let g = grid(
         inner.width,

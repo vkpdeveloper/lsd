@@ -119,6 +119,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         };
         sidebar(buf, side, app, cx);
     }
+    // The files start a row down, level with the sidebar's first heading,
+    // and a column clear of the sidebar's surface.
+    body.y += 1;
+    body.height -= 1;
+    if side.is_some() {
+        body.x += 1;
+        body.width -= 1;
+    }
     let pane = (app.preview && matches!(app.view, View::Icons | View::List) && body.width >= 64)
         .then(|| {
             let w = (body.width * 3 / 10).clamp(30, 44);

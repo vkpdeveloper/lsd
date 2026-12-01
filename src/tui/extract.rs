@@ -159,7 +159,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// "~/Downloads/photos" for a path in the home folder.
-fn tilde(path: &Path) -> String {
+pub(super) fn tilde(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),

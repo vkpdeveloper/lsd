@@ -17,6 +17,7 @@ use super::git;
 use super::hints;
 use super::menu;
 use super::pics::Pics;
+use super::settings;
 use super::tabs;
 use super::tasks;
 use super::theme::Theme;
@@ -172,6 +173,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     if matches!(app.mode, Mode::Help) {
         hints::help(buf, area, app, cx.th);
     }
+    settings::draw(buf, area, app, cx.th);
     menu::draw(buf, area, app, cx.th);
     extract::draw(buf, area, app, cx.th);
     tasks::draw(buf, area, app, cx.th);
@@ -572,6 +574,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             th,
         ),
         // The key list draws its own; the rest have screens of their own.
+        Mode::Settings(_) => settings::footer(buf, x, y, w, app, th),
         Mode::Help | Mode::QuickLook | Mode::Table(_) | Mode::Db(_) => {}
     }
 }

@@ -11,8 +11,10 @@ mod find;
 mod git;
 mod hints;
 mod input;
+mod keymap;
 mod menu;
 mod pics;
+mod settings;
 mod sizes;
 mod table;
 mod tabs;
@@ -44,10 +46,12 @@ use ratatui::crossterm::terminal::{
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::Rect;
 
+use crate::config::Loaded;
 use crate::entry::Sort;
 use crate::glyph::Icons;
 use crate::term::Term;
 use crate::{editor, leaf};
+pub use app::View;
 use app::{App, Handoff};
 use pics::Pics;
 use theme::Theme;
@@ -57,6 +61,10 @@ pub struct Options {
     pub start: PathBuf,
     pub show_hidden: bool,
     pub sort: Sort,
+    pub icons: Icons,
+    /// The config file, read already for the settings above, which take the
+    /// command line into account.
+    pub config: Loaded,
     /// When set, the directory the user ended in is written here on quit, so a
     /// shell function can `cd` to it.
     pub cwd_file: Option<PathBuf>,
@@ -79,7 +87,9 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     let theme = Theme::detect(answers.colors, term.truecolor);
 
     let (tx, rx) = mpsc::channel();
-    let app = App::new(dir, select, opts.sort, opts.show_hidden, tx.clone());
+    let mut app = App::new(dir, select, opts.sort, opts.show_hidden, tx.clone());
+    app.icons = opts.icons;
+    settings::configure(&mut app, opts.config);
     let load = Loader::new(&tx);
     let input = Input::spawn(tx.clone());
 
@@ -91,7 +101,6 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         kitty_keys: answers.kitty_keys,
         pics: Pics::new(term),
         theme,
-        icons: Icons::resolve(None),
         clicks: input::Clicks::default(),
         mouse: true,
         area: Rect::default(),
@@ -241,7 +250,6 @@ struct Tui {
     input: Input,
     pics: Pics,
     theme: Theme,
-    icons: Icons,
     /// Whether keys are reported the kitty way. See `setup`.
     kitty_keys: bool,
     clicks: input::Clicks,
@@ -360,6 +368,7 @@ impl Tui {
             }),
             Handoff::Edit { editor, path, line } => editor::open(editor, path, *line),
             Handoff::Rename { editor, list, .. } => editor::open(editor, list, None),
+            Handoff::Config { editor, path } => editor::open(editor, path, None),
         };
         enable_raw_mode()?;
         execute!(
@@ -379,6 +388,10 @@ impl Tui {
         self.input.resume();
         if let Handoff::Rename { list, items, .. } = handoff {
             self.app.finish_bulk_rename(&list, items, result);
+            return Ok(());
+        }
+        if matches!(handoff, Handoff::Config { .. }) {
+            settings::edited(&mut self.app, result);
             return Ok(());
         }
         match result {
@@ -453,7 +466,7 @@ impl Tui {
             th: &self.theme,
             pics: &mut self.pics,
             load: &mut self.load,
-            icons: self.icons,
+            icons: self.app.icons,
             git: self.app.git.status(),
             settled: self.app.settle.is_none(),
         };

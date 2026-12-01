@@ -14,15 +14,15 @@ pub enum Icons {
 }
 
 impl Icons {
-    /// `--icons`, else `LSD_ICONS`, else emoji.
-    pub fn resolve(flag: Option<Icons>) -> Icons {
+    /// `--icons`, else `LSD_ICONS`, else the config's.
+    pub fn resolve(flag: Option<Icons>, config: Icons) -> Icons {
         if let Some(icons) = flag {
             return icons;
         }
         match std::env::var("LSD_ICONS").as_deref() {
             Ok("nerd") => Icons::Nerd,
             Ok("none" | "off") => Icons::None,
-            _ => Icons::Emoji,
+            _ => config,
         }
     }
 }

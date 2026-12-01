@@ -1,7 +1,7 @@
 //! The footer and the help for keys: the keys that fit the selection, the
 //! clipboard, what was just done, the which-key panel that opens while a
-//! half-typed command waits, and the `?` list. One key table feeds both
-//! panels.
+//! half-typed command waits, and the `?` list. All of them show the keys of
+//! the keymap, so they follow the config.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -10,174 +10,221 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use ratatui::buffer::{Buffer, CellDiffOption};
-use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
 use super::app::{App, Hit, Mode};
+use super::keymap::{self, ACTIONS, Action, Group, Key, Keymap, Lookup};
 use super::theme::Theme;
-use super::ui::{self, Ctx, fill, keys, keys_at, keys_width, text, text_right};
+use super::ui::{Ctx, fill, keys, keys_at, keys_width, text, text_right};
 use super::{db, extract, table, tasks};
 use crate::entry::Entry;
 use crate::git::Status;
 use crate::glyph::Icons;
 use crate::{archive, doc, editor, fmt, kitty, leaf};
 
-/// Keys by task, one entry per key. Neighbors with the same label share a
-/// line in the `?` list. The which-key panel lists the entries that start
-/// with the key typed so far, so each key of a pair needs its own entry.
-pub const KEYS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "Move",
-        &[
-            ("j", "Down"),
-            ("k", "Up"),
-            ("h", "Left, or out of the folder"),
-            ("l", "Right, or into the folder"),
-            ("gg", "First item"),
-            ("G", "Last item"),
-            ("Ctrl-d", "Half page down"),
-            ("Ctrl-u", "Half page up"),
-            ("H", "Top of the screen"),
-            ("M", "Middle of the screen"),
-            ("L", "Bottom of the screen"),
-            ("fx", "Next name starting with x"),
-            (";", "Same letter, next"),
-            (",", "Same letter, previous"),
-            ("5j", "Down 5 items"),
-        ],
-    ),
-    (
-        "Go",
-        &[
-            ("Enter", "Open"),
-            ("gx", "Open in default app"),
-            ("-", "Enclosing folder"),
-            ("Backspace", "Enclosing folder"),
-            ("Ctrl-o", "Back"),
-            ("Ctrl-i", "Forward"),
-            ("~", "Home"),
-            ("gs", "Pick a place in the sidebar"),
-            (":cd", "Go to a folder"),
-        ],
-    ),
-    (
-        "Find",
-        &[
-            ("/", "Filter"),
-            ("n", "Next match"),
-            ("N", "Previous match"),
-            ("Ctrl-f", "Find files in the project"),
-            ("Ctrl-g", "Search inside files"),
-            ("F", "Find files in home"),
-            ("Esc", "Clear filter, then marks"),
-        ],
-    ),
-    (
-        "Files",
-        &[
-            ("Space", "Quick Look"),
-            ("yy", "Copy"),
-            ("dd", "Cut"),
-            ("p", "Paste"),
-            ("yj", "Copy this and the next"),
-            ("dG", "Cut to the last item"),
-            ("yp", "Copy path"),
-            ("yn", "Copy name"),
-            ("v", "Select a range"),
-            ("m", "Mark"),
-            ("r", "Rename"),
-            ("I", "Rename"),
-            ("A", "Rename"),
-            ("cw", "Replace the name"),
-            ("cc", "Replace name and extension"),
-            ("C", "Replace name and extension"),
-            ("R", "Rename many in your editor"),
-            ("a", "New folder"),
-            ("X", "Extract an archive"),
-            ("D", "Move to Trash"),
-            ("Delete", "Move to Trash"),
-            ("u", "Undo"),
-            ("Ctrl-r", "Redo"),
-            ("w", "Copies and moves in progress"),
-            ("O", ui::REVEAL),
-        ],
-    ),
-    (
-        "View",
-        &[
-            ("zi", "Icons"),
-            ("zl", "List"),
-            ("zc", "Columns"),
-            ("zg", "Gallery"),
-            ("zt", "Selection at the top"),
-            ("zz", "Selection in the middle"),
-            ("zb", "Selection at the bottom"),
-            ("zh", "Hidden files"),
-            (".", "Hidden files"),
-            ("zv", ".env values"),
-            ("zp", "Preview pane"),
-            ("zs", "Sidebar"),
-            ("zm", "Mouse"),
-            ("s", "Sort by"),
-            ("S", "Reverse the order"),
-            ("gd", "Diff"),
-            ("gD", "Full-screen diff"),
-        ],
-    ),
-    (
-        "Tabs",
-        &[
-            ("t", "New tab"),
-            ("gt", "Next tab"),
-            ("gT", "Previous tab"),
-            ("q", "Close tab, quit on the last"),
-            ("ZZ", "Quit"),
-            ("ZQ", "Quit"),
-            ("Q", "Quit, shell stays put"),
-        ],
-    ),
-];
+/// A key and what it does, as the panels show them.
+type Pair = (String, String);
 
-/// The name of what follows a key, for the which-key panel's title.
-fn lead_name(c: char) -> &'static str {
-    match c {
-        'g' => "Go",
-        'z' => "View",
-        'Z' => "Quit",
-        'c' => "Replace",
-        'f' => "Jump",
-        'y' => "Copy",
-        'd' => "Cut",
-        _ => "",
+/// Keys as the hints and the `?` list show them: an operator doubled, as it
+/// acts on the selection that way (`yy`), and the jump with its letter (`fx`).
+fn shown(action: Action, keys: &[Key]) -> String {
+    let mut all = keys.to_vec();
+    if action.operator() {
+        all.extend_from_slice(keys);
     }
+    if action == Action::JumpToLetter {
+        all.push(Key::char('x'));
+    }
+    keymap::label(&all)
 }
 
-/// The keys that can follow `lead`, as (next key, label), in groups.
-/// Only moves can follow when an operator waits for one.
-fn following(lead: char, moves_only: bool) -> Vec<Vec<(&'static str, &'static str)>> {
-    KEYS.iter()
-        .filter(|(group, _)| !moves_only || *group == "Move")
-        .map(|(_, keys)| {
-            keys.iter()
-                .filter_map(|&(key, label)| {
-                    let rest = key.strip_prefix(lead)?;
-                    (rest.chars().count() == 1).then_some((rest, label))
-                })
-                .collect::<Vec<_>>()
+/// The first keys of `action` as hints show them, if it has any.
+fn key_of(map: &Keymap, action: Action) -> Option<String> {
+    map.triggers(action).next().map(|t| shown(action, t))
+}
+
+/// The first keys of the move `action` that still move after the operator
+/// keys `op`, skipping those a key after the operator takes (`yn` copies
+/// the name even when `n` moves down).
+fn move_after<'a>(map: &'a Keymap, op: &[Key], action: Action) -> Option<&'a [Key]> {
+    map.triggers(action).find(|t| {
+        let after = |n: usize| map.lookup(&[op, &t[..n]].concat());
+        (1..t.len()).all(|n| !matches!(after(n), Lookup::Action(_)))
+            && after(t.len()) == Lookup::None
+    })
+}
+
+/// Keys by group for the `?` list: up to three for each action, with
+/// examples of a count, a move after an operator and a `:` command.
+fn key_list(map: &Keymap) -> Vec<(&'static str, Vec<Pair>)> {
+    Group::ALL
+        .iter()
+        .map(|&group| {
+            let mut pairs = Vec::new();
+            for info in ACTIONS.iter().filter(|i| i.group == group) {
+                let keys: Vec<String> = map
+                    .triggers(info.action)
+                    .take(3)
+                    .map(|t| shown(info.action, t))
+                    .collect();
+                if !keys.is_empty() {
+                    pairs.push((keys.join("  "), info.label.to_string()));
+                }
+                pairs.extend(examples(map, info.action));
+            }
+            (group.name(), pairs)
         })
-        .filter(|group| !group.is_empty())
         .collect()
 }
 
-/// The key the which-key panel lists followers of, and whether only moves
-/// can follow: after an operator's second key, or in visual mode.
-fn lead(app: &App) -> Option<(char, bool)> {
-    let (prefix, op) = (app.keys.prefix(), app.keys.op());
-    let lead = prefix.or(op)?;
-    let visual = matches!(app.mode, Mode::Visual(_));
-    Some((lead, visual || (prefix.is_some() && op.is_some())))
+/// The examples the `?` list shows after `action`, with the keys they take
+/// now.
+fn examples(map: &Keymap, action: Action) -> Vec<Pair> {
+    let first = |a: Action| map.triggers(a).next();
+    let join = |parts: &[&[Key]]| keymap::label(&parts.concat());
+    let mut out = Vec::new();
+    match action {
+        Action::Down => {
+            if let Some(down) = first(Action::Down) {
+                out.push((join(&[&[Key::char('5')], down]), "Down 5 items".into()));
+            }
+        }
+        Action::Paste => {
+            if let Some(copy) = first(Action::Copy)
+                && let Some(down) = move_after(map, copy, Action::Down)
+            {
+                out.push((join(&[copy, down]), "Copy this and the next".into()));
+            }
+            if let Some(cut) = first(Action::Cut)
+                && let Some(last) = move_after(map, cut, Action::Last)
+            {
+                out.push((join(&[cut, last]), "Cut to the last item".into()));
+            }
+        }
+        Action::CommandLine => {
+            if let Some(colon) = first(Action::CommandLine) {
+                let cd = [Key::char('c'), Key::char('d')];
+                out.push((join(&[colon, &cd]), "Go to a folder".into()));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// What the which-key panel shows: its title, and what can follow the keys
+/// typed so far, in groups. None when nothing waits.
+fn following(app: &App) -> Option<(String, Vec<Vec<Pair>>)> {
+    let map = &app.keymap;
+    if app.keys.letter() {
+        let x = vec![("x".to_string(), "Next name starting with x".to_string())];
+        return Some(("Jump".into(), vec![x]));
+    }
+    let op = app.keys.op();
+    let seq = app.keys.seq();
+    if let Some((op, op_keys)) = op
+        && seq.is_empty()
+    {
+        // The operator again, a move, then keys bound after the operator's.
+        let verb = op.label();
+        let mut first = vec![(keymap::label(op_keys), verb.to_string())];
+        if let Some(down) = move_after(map, op_keys, Action::Down) {
+            first.push((keymap::label(down), format!("{verb} this and the next")));
+        }
+        if let Some(last) = move_after(map, op_keys, Action::Last) {
+            first.push((keymap::label(last), format!("{verb} to the last item")));
+        }
+        let mut groups = vec![first];
+        groups.extend(grouped(&map.next(op_keys)));
+        return Some((verb.to_string(), groups));
+    }
+    if seq.is_empty() {
+        return None;
+    }
+    // After an operator, or in visual mode, only moves can follow, unless
+    // they were bound after the operator's keys.
+    let moves_only = op.is_some() || matches!(app.mode, Mode::Visual(_));
+    let mut next = match op {
+        Some((_, op_keys)) => map.next(&[op_keys, seq].concat()),
+        None => Vec::new(),
+    };
+    for (key, does) in map.next(seq) {
+        let fits = match does {
+            Some(a) => a.moves() || op.is_some_and(|(op, _)| op == a),
+            None => {
+                let more = [seq, &[key]].concat();
+                ACTIONS
+                    .iter()
+                    .filter(|i| i.action.moves())
+                    .any(|i| map.triggers(i.action).any(|t| t.starts_with(&more)))
+            }
+        };
+        if (fits || !moves_only) && !next.iter().any(|(k, _)| *k == key) {
+            next.push((key, does));
+        }
+    }
+    let title = title(&next);
+    Some((title, grouped(&next)))
+}
+
+/// Next keys in groups, in the order of the `?` list. Keys that only lead
+/// to more come last.
+fn grouped(next: &[(Key, Option<Action>)]) -> Vec<Vec<Pair>> {
+    let order = |a: Action| ACTIONS.iter().position(|i| i.action == a);
+    let mut groups = Vec::new();
+    for group in Group::ALL {
+        let mut in_group: Vec<(Key, Action)> = next
+            .iter()
+            .filter_map(|&(k, does)| does.map(|a| (k, a)))
+            .filter(|(_, a)| a.info().group == group)
+            .collect();
+        in_group.sort_by_key(|&(_, a)| order(a));
+        if !in_group.is_empty() {
+            groups.push(
+                in_group
+                    .into_iter()
+                    .map(|(k, a)| (k.label(), a.label().to_string()))
+                    .collect(),
+            );
+        }
+    }
+    let more: Vec<Pair> = next
+        .iter()
+        .filter(|(_, does)| does.is_none())
+        .map(|(k, _)| (k.label(), "More keys".to_string()))
+        .collect();
+    if !more.is_empty() {
+        groups.push(more);
+    }
+    groups
+}
+
+/// The which-key panel's title: the first word every label shares (Quit,
+/// Replace), else the group most of the keys belong to.
+fn title(next: &[(Key, Option<Action>)]) -> String {
+    let labels: Vec<&str> = next
+        .iter()
+        .filter_map(|(_, a)| a.map(Action::label))
+        .collect();
+    let word = |l: &str| l.split([' ', ',']).next().unwrap_or_default().to_string();
+    if let [first, rest @ ..] = labels.as_slice()
+        && !rest.is_empty()
+        && rest.iter().all(|l| word(l) == word(first))
+    {
+        return word(first);
+    }
+    let count = |g: Group| {
+        next.iter()
+            .filter(|(_, a)| a.is_some_and(|a| a.info().group == g))
+            .count()
+    };
+    Group::ALL
+        .into_iter()
+        .filter(|&g| count(g) > 0)
+        .max_by_key(|&g| (count(g), std::cmp::Reverse(g as usize)))
+        .map_or_else(String::new, |g| g.name().to_string())
 }
 
 // The footer
@@ -203,7 +250,13 @@ pub fn browse(buf: &mut Buffer, area: Rect, app: &mut App, cx: &Ctx) {
     // Copies and moves first: the footer has room for one progress line.
     let busy = said.is_none() && !visual && (app.tasks.busy() || app.arc.busy());
     let (selected, pairs) = suggest(app, cx.git.as_deref(), tools());
-    let undo_w = |undo: bool| if undo { 3 + keys_width(UNDO) } else { 0 };
+    let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, l)| (k.as_str(), *l)).collect();
+    let undo_key = app.keymap.first(Action::Undo);
+    let undo = undo_key.as_deref().map(|k| [(k, "Undo")]);
+    let undo_w = |said_undo: bool| match &undo {
+        Some(pair) if said_undo => 3 + keys_width(pair),
+        _ => 0,
+    };
     let need = match &said {
         Some((text, _, undo)) => fmt::width(text) as u16 + undo_w(*undo),
         None if busy => 32,
@@ -239,13 +292,16 @@ pub fn browse(buf: &mut Buffer, area: Rect, app: &mut App, cx: &Ctx) {
 
     let w = right.saturating_sub(x);
     match said {
-        Some((said, error, undo)) => {
+        Some((said, error, said_undo)) => {
             let style = if error { th.error } else { Style::new() };
-            let room = w.saturating_sub(undo_w(undo));
+            let room = w.saturating_sub(undo_w(said_undo));
             let line = fmt::ellipsize_end(&said, room as usize);
             let end = text(buf, x, y, &line, room, style);
-            if undo && let Some(rect) = keys_at(buf, end + 3, y, undo_w(true), UNDO, th).pop() {
-                app.hits.push((rect, Hit::Key(KeyCode::Char('u'))));
+            if said_undo
+                && let Some(pair) = &undo
+                && let Some(rect) = keys_at(buf, end + 3, y, undo_w(true), pair, th).pop()
+            {
+                app.hits.push((rect, Hit::Act(Action::Undo)));
             }
         }
         None if busy && app.tasks.busy() => tasks::progress(buf, x, y, w, app, th),
@@ -260,8 +316,6 @@ pub fn browse(buf: &mut Buffer, area: Rect, app: &mut App, cx: &Ctx) {
         }
     }
 }
-
-const UNDO: &[(&str, &str)] = &[("u", "Undo")];
 
 /// The footer while filtering. With a single match, Enter opens it.
 pub fn filter(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
@@ -279,21 +333,35 @@ pub fn filter(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
 }
 
 /// The left of the footer when nothing else is said: how many are selected,
-/// if any are, and the keys that fit, most useful first.
+/// if any are, and the keys that fit, most useful first. Actions without a
+/// key are left out.
 fn suggest(
     app: &App,
     git: Option<&Status>,
     tools: Tools,
-) -> (Option<String>, Vec<(&'static str, &'static str)>) {
+) -> (Option<String>, Vec<(String, &'static str)>) {
+    use Action as A;
+    let map = &app.keymap;
+    let pick = |hints: &[(Action, &'static str)]| -> Vec<(String, &'static str)> {
+        hints
+            .iter()
+            .filter_map(|&(a, label)| Some((key_of(map, a)?, label)))
+            .collect()
+    };
     let selected = format!("{} selected", app.marks.len());
     if matches!(app.mode, Mode::Visual(_)) {
-        let keys = vec![
-            ("y", "Copy"),
-            ("d", "Cut"),
-            ("D", "Trash"),
-            ("o", "Other end"),
-            ("Esc", "Cancel"),
+        // The operators act at once here, so they aren't doubled.
+        let hints = [
+            (A::Copy, "Copy"),
+            (A::Cut, "Cut"),
+            (A::Trash, "Trash"),
+            (A::OtherEnd, "Other end"),
+            (A::Clear, "Cancel"),
         ];
+        let keys = hints
+            .iter()
+            .filter_map(|&(a, label)| Some((map.first(a)?, label)))
+            .collect();
         return (Some(selected), keys);
     }
     if !app.marks.is_empty() {
@@ -303,7 +371,12 @@ fn suggest(
         } else {
             "Clear filter"
         };
-        let keys = vec![("yy", "Copy"), ("dd", "Cut"), ("D", "Trash"), ("Esc", esc)];
+        let keys = pick(&[
+            (A::Copy, "Copy"),
+            (A::Cut, "Cut"),
+            (A::Trash, "Trash"),
+            (A::Clear, esc),
+        ]);
         return (Some(selected), keys);
     }
     let read_only = app.arc.inside(&app.cwd);
@@ -311,38 +384,38 @@ fn suggest(
         let keys = if app.is_loading() {
             Vec::new()
         } else if !app.filter.is_empty() {
-            vec![("Esc", "Clear filter")]
+            pick(&[(A::Clear, "Clear filter")])
         } else {
-            let mut keys = Vec::new();
+            let mut hints = Vec::new();
             if !read_only {
-                keys.push(("a", "New folder"));
+                hints.push((A::NewFolder, "New folder"));
                 // Unless the clipboard on the right already offers it.
                 if app.clip.is_some() && !paste_here(app) {
-                    keys.push(("p", "Paste"));
+                    hints.push((A::Paste, "Paste"));
                 }
             }
-            keys.push(("-", "Up"));
-            keys
+            hints.push((A::Parent, "Up"));
+            pick(&hints)
         };
         return (None, keys);
     };
-    let mut keys = Vec::new();
+    let mut hints = Vec::new();
     // An archive is more often unpacked than looked into.
     if !e.is_dir && archive::kind(&e.name).is_some() {
-        keys.push(("X", "Extract"));
+        hints.push((A::Extract, "Extract"));
     }
-    keys.push(("Enter", enter_label(e, tools)));
-    keys.push(("Space", "Quick Look"));
+    hints.push((A::Open, enter_label(e, tools)));
+    hints.push((A::QuickLook, "Quick Look"));
     // Git shows no diff for binary files, which `sniff` tells apart the
     // same way, by a NUL byte.
     if !e.is_dir && git.is_some_and(|s| s.change(&e.path).is_some()) && sniff(e).1 {
-        keys.push(("gd", "Diff"));
+        hints.push((A::Diff, "Diff"));
     }
     if !read_only {
-        keys.push(("r", "Rename"));
+        hints.push((A::Rename, "Rename"));
     }
-    keys.push(("?", "Keys"));
-    (None, keys)
+    hints.push((A::Help, "Keys"));
+    (None, pick(&hints))
 }
 
 /// Programs that `App::open` hands files to, when they are installed.
@@ -440,8 +513,10 @@ fn folder_status(app: &App, shows_selected: bool) -> [String; 2] {
 /// The clipboard, on the right of the footer.
 struct Chip {
     what: String,
-    /// "Paste here" or "Move here", when `p` would put it somewhere new.
+    /// "Paste here" or "Move here", when pasting would put it somewhere new.
     paste: Option<&'static str>,
+    /// The key that pastes.
+    key: String,
 }
 
 fn chip(app: &App, icons: Icons) -> Option<Chip> {
@@ -455,12 +530,15 @@ fn chip(app: &App, icons: Icons) -> Option<Chip> {
     };
     let what = format!("{glyph}{n} {}", if clip.cut { "cut" } else { "copied" });
     let paste = paste_here(app).then_some(if clip.cut { "Move here" } else { "Paste here" });
-    Some(Chip { what, paste })
+    let key = app.keymap.first(Action::Paste).unwrap_or_default();
+    Some(Chip { what, paste, key })
 }
 
 impl Chip {
     fn width(&self) -> u16 {
-        let paste = self.paste.map_or(0, |p| 5 + fmt::width(p));
+        let paste = self
+            .paste
+            .map_or(0, |p| 4 + fmt::width(&self.key) + fmt::width(p));
         (fmt::width(&self.what) + paste + 2) as u16
     }
 
@@ -474,9 +552,10 @@ impl Chip {
         fill(buf, rect, style);
         let mut at = text(buf, x + 1, y, &self.what, w, style);
         if let Some(paste) = self.paste {
-            at = text(buf, at + 3, y, "p", 1, style.add_modifier(Modifier::BOLD));
+            let bold = style.add_modifier(Modifier::BOLD);
+            at = text(buf, at + 3, y, &self.key, w, bold);
             text(buf, at + 1, y, paste, w, style);
-            app.hits.push((rect, Hit::Key(KeyCode::Char('p'))));
+            app.hits.push((rect, Hit::Act(Action::Paste)));
         }
         x.saturating_sub(3)
     }
@@ -513,17 +592,15 @@ const COL_GAP: u16 = 4;
 /// What can follow the keys typed so far, in columns above the footer, with
 /// "Esc Cancel" in the footer. False, and nothing drawn, when nothing can.
 fn which_key(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) -> bool {
-    let Some((lead, moves_only)) = lead(app) else {
+    let Some((name, groups)) = following(app) else {
         return false;
     };
-    let groups = following(lead, moves_only);
     if groups.is_empty() {
         return false;
     }
     let typed = app.keys.show();
-    let name = lead_name(lead);
     let x = area.x + 2;
-    let title_w = (fmt::width(&typed) + 1 + fmt::width(name)) as u16;
+    let title_w = (fmt::width(&typed) + 1 + fmt::width(&name)) as u16;
     let cols_x = x + (title_w + COL_GAP).max(10);
     let room = area.right().saturating_sub(cols_x + 2);
     let columns = arrange(&groups, room);
@@ -548,13 +625,13 @@ fn which_key(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) -> bool {
         title_w,
         th.accent.add_modifier(Modifier::BOLD),
     );
-    text(buf, at + 1, top + 1, name, title_w, th.dim);
+    text(buf, at + 1, top + 1, &name, title_w, th.dim);
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let mut cx = cols_x;
     for col in &columns {
         let (kw, lw) = col_widths(col);
         let label_w = lw.min(area.right().saturating_sub(cx + kw + KEY_GAP + 2));
-        for (&(key, label), y) in col.iter().zip(top + 1..top + 1 + rows) {
+        for ((key, label), y) in col.iter().zip(top + 1..top + 1 + rows) {
             text(buf, cx, y, key, kw, bold);
             let label = fmt::ellipsize_end(label, label_w as usize);
             text(buf, cx + kw + KEY_GAP, y, &label, label_w, Style::new());
@@ -573,7 +650,7 @@ fn which_key(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) -> bool {
 }
 
 /// Widths of the keys and of the labels in a column.
-fn col_widths(col: &[(&str, &str)]) -> (u16, u16) {
+fn col_widths(col: &[Pair]) -> (u16, u16) {
     let keys = col.iter().map(|(k, _)| fmt::width(k)).max().unwrap_or(0);
     let labels = col.iter().map(|(_, l)| fmt::width(l)).max().unwrap_or(0);
     (keys as u16, labels as u16)
@@ -581,9 +658,9 @@ fn col_widths(col: &[(&str, &str)]) -> (u16, u16) {
 
 /// The groups in columns `room` wide at most, as short as can be: each group
 /// in columns of its own when that fits, else flowing one after another.
-fn arrange<'a>(groups: &[Vec<(&'a str, &'a str)>], room: u16) -> Vec<Vec<(&'a str, &'a str)>> {
+fn arrange(groups: &[Vec<Pair>], room: u16) -> Vec<Vec<Pair>> {
     let all = groups.concat();
-    let width = |cols: &[Vec<(&str, &str)>]| {
+    let width = |cols: &[Vec<Pair>]| {
         let content: u16 = cols
             .iter()
             .map(|c| {
@@ -615,7 +692,9 @@ fn arrange<'a>(groups: &[Vec<(&'a str, &'a str)>], room: u16) -> Vec<Vec<(&'a st
 /// The `?` list over the browser, scrolled by `App::help_top`, with its
 /// own footer.
 pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
-    let (top, scrolls) = panel(buf, area, KEYS, app.help_top, th);
+    let list = key_list(&app.keymap);
+    let groups: Vec<(&str, &[Pair])> = list.iter().map(|(n, p)| (*n, p.as_slice())).collect();
+    let (top, scrolls) = panel(buf, area, &groups, app.help_top, th);
     app.help_top = top;
     let footer = Rect {
         y: area.bottom() - 1,
@@ -641,7 +720,7 @@ pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
 /// A line of a key list.
 enum Line<'a> {
     Head(&'a str),
-    Key(String, &'a str),
+    Key(&'a str, &'a str),
     Gap,
 }
 
@@ -649,10 +728,10 @@ enum Line<'a> {
 /// which is dimmed. A group without a name gets no heading. `top` lines are
 /// scrolled off. Returns `top` held to what there is, and whether there is
 /// more than fits.
-pub fn panel(
+pub fn panel<K: AsRef<str>, L: AsRef<str>>(
     buf: &mut Buffer,
     area: Rect,
-    groups: &[(&str, &[(&str, &str)])],
+    groups: &[(&str, &[(K, L)])],
     top: usize,
     th: &Theme,
 ) -> (usize, bool) {
@@ -733,22 +812,13 @@ pub fn panel(
     (top, tall > shown)
 }
 
-/// A group's lines: its heading, then its keys, neighbors with the same
-/// label on one line.
-fn block<'a>(name: &'a str, keys: &'a [(&'a str, &'a str)]) -> Vec<Line<'a>> {
+/// A group's lines: its heading, then its keys.
+fn block<'a, K: AsRef<str>, L: AsRef<str>>(name: &'a str, keys: &'a [(K, L)]) -> Vec<Line<'a>> {
     let mut lines = Vec::new();
     if !name.is_empty() {
         lines.push(Line::Head(name));
     }
-    for &(key, label) in keys {
-        match lines.last_mut() {
-            Some(Line::Key(keys, last)) if *last == label => {
-                keys.push_str("  ");
-                keys.push_str(key);
-            }
-            _ => lines.push(Line::Key(key.to_string(), label)),
-        }
-    }
+    lines.extend(keys.iter().map(|(k, l)| Line::Key(k.as_ref(), l.as_ref())));
     lines
 }
 
@@ -837,7 +907,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
-    use ratatui::crossterm::event::{Event, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
     use super::super::app::Clip;
     use super::super::input::{self, Clicks};
@@ -881,7 +951,7 @@ mod tests {
         input::handle(app, &mut Clicks::default(), Event::Key(k));
     }
 
-    fn keys_of(pairs: &[(&str, &str)]) -> Vec<String> {
+    fn keys_of(pairs: &[(String, &str)]) -> Vec<String> {
         pairs.iter().map(|(k, l)| format!("{k} {l}")).collect()
     }
 
@@ -1070,29 +1140,95 @@ mod tests {
         assert_eq!(line(&app), "Enter Open docs   Esc Clear");
     }
 
+    /// The keys the which-key panel lists after `typed`, and its title.
+    fn next_keys(app: &mut App, typed: &str) -> (String, Vec<String>) {
+        app.keys = Default::default();
+        app.mode = Mode::Normal;
+        for c in typed.chars() {
+            press(app, c);
+        }
+        let (title, groups) = following(app).expect("keys to wait");
+        let keys = groups.concat().into_iter().map(|(k, _)| k).collect();
+        (title, keys)
+    }
+
     #[test]
     fn which_key_lists_what_can_follow() {
-        let next = |lead, moves_only| -> Vec<&str> {
-            following(lead, moves_only)
-                .concat()
-                .iter()
-                .map(|(k, _)| *k)
-                .collect()
-        };
-        assert_eq!(next('g', false), ["g", "x", "s", "d", "D", "t", "T"]);
-        assert_eq!(next('y', false), ["y", "j", "p", "n"]);
-        assert_eq!(next('Z', false), ["Z", "Q"]);
+        let tmp = TempDir::new();
+        let (mut app, _rx) = browse_in(tmp.path());
+        let (title, keys) = next_keys(&mut app, "g");
+        assert_eq!(title, "Go");
+        assert_eq!(keys, ["g", "x", "s", ",", "d", "D", "t", "T"]);
+        assert_eq!(
+            next_keys(&mut app, "y"),
+            (
+                "Copy".into(),
+                vec!["y", "j", "G", "p", "n"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        assert_eq!(next_keys(&mut app, "Z").0, "Quit");
+        assert_eq!(next_keys(&mut app, "c").0, "Replace");
         // After an operator, only moves.
-        assert_eq!(next('g', true), ["g"]);
-        assert_eq!(next('f', true), ["x"]);
-        assert!(next('z', true).is_empty());
+        assert_eq!(next_keys(&mut app, "yg").1, ["g"]);
+        assert_eq!(next_keys(&mut app, "yf").1, ["x"]);
+        assert!(next_keys(&mut app, "yz").1.is_empty());
+
+        // Keys bound in the config show as they are.
+        app.keymap.apply("space>f=find_files").unwrap();
+        assert_eq!(
+            next_keys(&mut app, " "),
+            ("Find".into(), vec!["f".to_string()])
+        );
 
         // Keys in groups: `gd` and `gD` stay together when there is room,
         // as there is in a window 120 columns wide.
-        let groups = following('g', false);
+        let (_, groups) = {
+            next_keys(&mut app, "g");
+            following(&app).unwrap()
+        };
         let cols = arrange(&groups, 106);
-        assert_eq!(cols.len(), 4);
-        assert_eq!(cols[2], [("d", "Diff"), ("D", "Full-screen diff")]);
+        let pair = |k: &str, l: &str| (k.to_string(), l.to_string());
+        assert!(cols.contains(&vec![pair("d", "Diff"), pair("D", "Full-screen diff")]));
+    }
+
+    #[test]
+    fn the_key_list_follows_the_keymap() {
+        let mut map = Keymap::default();
+        let list = |map: &Keymap| -> Vec<String> {
+            key_list(map)
+                .into_iter()
+                .flat_map(|(_, pairs)| pairs)
+                .map(|(k, l)| format!("{k} {l}"))
+                .collect()
+        };
+        let all = list(&map);
+        for line in [
+            "j  Ctrl-n  ↓ Down",
+            "5j Down 5 items",
+            "yy Copy",
+            "fx Next name starting with a letter",
+            "yj Copy this and the next",
+            ":cd Go to a folder",
+        ] {
+            assert!(all.contains(&line.to_string()), "{line}");
+        }
+        map.apply("j=unbind").unwrap();
+        map.apply("y=unbind").unwrap();
+        let all = list(&map);
+        assert!(all.contains(&"Ctrl-n  ↓ Down".to_string()));
+        assert!(all.contains(&"5 Ctrl-n Down 5 items".to_string()));
+        // `yn` copies the name, so the example moves with the next key.
+        let mut map = Keymap::default();
+        map.apply("j=unbind").unwrap();
+        map.apply("n=down").unwrap();
+        assert!(list(&map).contains(&"y Ctrl-n Copy this and the next".to_string()));
+        assert!(
+            !all.iter()
+                .any(|l| l.ends_with(" Copy") || l.contains("Copy this"))
+        );
     }
 
     #[test]
@@ -1103,16 +1239,12 @@ mod tests {
         press(&mut app, 'g');
         let due = app.keys.due().expect("a panel to open");
         assert!(due > std::time::Instant::now());
-        assert_eq!(lead(&app), Some(('g', false)));
         // Once open, it waits for nothing more, so the loop doesn't spin.
         app.keys.open = true;
         assert!(app.keys.due().is_none());
         press(&mut app, 'g');
         assert!(app.keys.due().is_none() && !app.keys.open);
-
-        press(&mut app, 'y');
-        press(&mut app, 'g');
-        assert_eq!(lead(&app), Some(('g', true)));
+        assert!(following(&app).is_none());
     }
 
     #[test]

@@ -16,15 +16,19 @@ use super::extract::{self, Archives};
 use super::find::Finder;
 use super::git::Git;
 use super::input::Pending;
+use super::keymap::{self, Keymap};
 use super::menu::Menu;
+use super::settings;
 use super::sizes::Sizes;
 use super::table::{self, Table};
 use super::tabs::Tabs;
 use super::tasks::{self, Tasks};
 use super::undo::{self, Action, Journal, Note, Step};
 use super::work::{self, Done, Listing, Msg};
+use crate::config::{self, Prefs};
 use crate::entry::{Entry, Sort, SortKey};
 use crate::git::Stamp;
+use crate::glyph::Icons;
 use crate::places::{self, Place};
 use crate::{archive, doc, editor, fsops, leaf, rename};
 
@@ -65,6 +69,8 @@ pub enum Handoff {
         list: PathBuf,
         items: Vec<PathBuf>,
     },
+    /// The editor, on the config file, which is read again after.
+    Config { editor: String, path: PathBuf },
 }
 
 pub enum Mode {
@@ -98,6 +104,8 @@ pub enum Mode {
     Extract(extract::Prompt),
     /// Finding files or text anywhere in the project, over the browser.
     Find,
+    /// The settings screen (`g,`).
+    Settings(Box<settings::Screen>),
 }
 
 pub struct Visual {
@@ -165,6 +173,10 @@ pub enum Hit {
     Diff,
     /// A key hint: a click presses the key.
     Key(KeyCode),
+    /// A hint for a key the config can change: a click does what it does.
+    Act(keymap::Action),
+    /// A row of the settings screen, and the key in it, if one was clicked.
+    Setting(usize, Option<usize>),
     /// An entry of the right-click menu.
     Menu(usize),
     /// Empty space in the files: a right click opens the folder's menu.
@@ -281,6 +293,11 @@ pub struct App {
     /// shell stays where it was.
     pub stay_put: bool,
     pub tabs: Tabs,
+    pub keymap: Keymap,
+    /// The settings in the config file, which the browser starts with.
+    pub prefs: Prefs,
+    pub config: config::File,
+    pub icons: Icons,
     tx: Sender<Msg>,
 }
 
@@ -358,6 +375,10 @@ impl App {
             quit: false,
             stay_put: false,
             tabs: Tabs::default(),
+            keymap: Keymap::default(),
+            prefs: Prefs::default(),
+            config: config::File::default(),
+            icons: Icons::Emoji,
             tx,
         };
         if let Some(name) = select {
@@ -940,7 +961,7 @@ impl App {
         self.resort();
     }
 
-    fn resort(&mut self) {
+    pub(super) fn resort(&mut self) {
         // Name the selection before the list is taken apart, so it survives.
         self.pending = self
             .pending

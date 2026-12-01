@@ -14,7 +14,9 @@ use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::extract;
 use super::find::{self, Kind, Scope};
 use super::git;
+use super::keymap::{self, Action, Key, Lookup};
 use super::menu;
+use super::settings;
 use super::table::Outcome;
 use super::tabs;
 use super::tasks;
@@ -31,15 +33,18 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Counts past this are clamped, so a held key cannot overflow them.
 const MAX_COUNT: usize = 9999;
 
-/// A vim command typed so far: `2d3` waits for a motion, `g` for its second
-/// key.
-#[derive(Clone, Copy, Default)]
+/// A vim command typed so far: `2d3` waits for a move, `g` for the key
+/// after it.
+#[derive(Clone, Default)]
 pub struct Pending {
     count: usize,
-    /// `y` or `d`, with the count typed before it.
-    op: Option<(char, usize)>,
-    /// The first key of a pair: g, z, Z, c, f or F.
-    prefix: Option<char>,
+    /// `copy` or `cut` (`y`, `d`) waiting for a move, with the count typed
+    /// before it and the keys that started it.
+    op: Option<(Action, usize, Vec<Key>)>,
+    /// Keys typed toward a binding of several, like the `g` of `gg`.
+    seq: Vec<Key>,
+    /// `f` waiting for its letter: the keys that started it.
+    letter: Option<Vec<Key>>,
     /// When its first key was typed.
     since: Option<Instant>,
     /// The which-key panel, listing what can follow, is open.
@@ -52,7 +57,7 @@ const WHICH_KEY_DELAY: Duration = Duration::from_millis(200);
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.count == 0 && self.op.is_none() && self.prefix.is_none()
+        self.count == 0 && self.op.is_none() && self.seq.is_empty() && self.letter.is_none()
     }
 
     /// When the which-key panel should open, while it is still closed.
@@ -61,41 +66,46 @@ impl Pending {
         Some(since + WHICH_KEY_DELAY)
     }
 
-    /// The first key of a pair, waiting for its second.
-    pub fn prefix(&self) -> Option<char> {
-        self.prefix
+    /// The keys typed toward a binding of several.
+    pub fn seq(&self) -> &[Key] {
+        &self.seq
     }
 
-    /// The operator (`y` or `d`) waiting for a motion.
-    pub fn op(&self) -> Option<char> {
-        self.op.map(|(op, _)| op)
+    /// The operator waiting for a move, and its keys.
+    pub fn op(&self) -> Option<(Action, &[Key])> {
+        self.op.as_ref().map(|(op, _, keys)| (*op, keys.as_slice()))
+    }
+
+    /// Whether `f` waits for its letter.
+    pub fn letter(&self) -> bool {
+        self.letter.is_some()
     }
 
     /// Both counts multiplied, as in vim: `2d3j` acts on six moves.
     fn total(&self) -> Option<usize> {
-        let before = self.op.map_or(0, |(_, n)| n);
+        let before = self.op.as_ref().map_or(0, |(_, n, _)| *n);
         (before > 0 || self.count > 0).then(|| before.max(1) * self.count.max(1))
     }
 
     /// The keys as typed, for the corner of the status bar (vim's showcmd).
     pub fn show(&self) -> String {
         let mut s = String::new();
-        if let Some((op, n)) = self.op {
-            if n > 0 {
+        if let Some((_, n, keys)) = &self.op {
+            if *n > 0 {
                 s.push_str(&n.to_string());
             }
-            s.push(op);
+            s.push_str(&keymap::label(keys));
         }
         if self.count > 0 {
             s.push_str(&self.count.to_string());
         }
-        s.extend(self.prefix);
+        s.push_str(&keymap::label(&self.seq));
+        if let Some(keys) = &self.letter {
+            s.push_str(&keymap::label(keys));
+        }
         s
     }
 }
-
-/// A key after the first key of a pair, if any: (prefix, key, Ctrl held).
-type Key = (Option<char>, KeyCode, bool);
 
 /// Where a motion moves the selection. With an operator, everything from the
 /// selection to there is acted on.
@@ -236,6 +246,7 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Menu(_) => menu::key(app, k),
         Mode::Extract(_) => extract::key(app, k),
         Mode::Find => find::key(app, k),
+        Mode::Settings(_) => settings::key(app, k),
     }
     // The which-key panel waits from the first key of a command.
     if !app.keys.is_empty() && app.keys.since.is_none() {
@@ -263,19 +274,20 @@ fn help(app: &mut App, k: KeyEvent) {
     app.help_top = app.help_top.saturating_add_signed(by);
 }
 
-/// Normal and visual mode.
+/// Normal and visual mode: keys go through the keymap.
 fn vim(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let visual = matches!(app.mode, Mode::Visual(_));
     let mut keys = std::mem::take(&mut app.keys);
-    if k.code == KeyCode::Esc && !keys.is_empty() {
+    let key = Key::from(k);
+    if key.code == KeyCode::Esc && key.mods.is_empty() && !keys.is_empty() {
         // Esc drops a half-typed command and does nothing else.
         return;
     }
-    // Digits build a count. A lone 0 is a motion instead.
-    if let KeyCode::Char(d @ '0'..='9') = k.code
-        && !ctrl
-        && keys.prefix.is_none()
+    // Digits build a count, unless the keys of a binding are half typed. A
+    // lone 0 is a key of its own.
+    if let Some(d @ '0'..='9') = key.plain()
+        && keys.seq.is_empty()
+        && keys.letter.is_none()
         && (d != '0' || keys.count > 0)
     {
         keys.count = (keys.count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(MAX_COUNT);
@@ -283,98 +295,106 @@ fn vim(app: &mut App, k: KeyEvent) {
         return;
     }
     let count = keys.total();
-    // Ctrl-Shift-f, from terminals that tell it apart from Ctrl-f, is `F`.
-    let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-    let (code, ctrl) = match k.code {
-        KeyCode::Char('f' | 'F') if ctrl && shift => (KeyCode::Char('F'), false),
-        code => (code, ctrl),
-    };
-    let key: Key = (keys.prefix.take(), code, ctrl);
-
-    // The first key of a pair waits for the second.
-    if let (None, KeyCode::Char(c), false) = key {
-        let pair = match (keys.op, visual) {
-            (Some(_), _) => matches!(c, 'g' | 'f'),
-            (None, true) => matches!(c, 'g' | 'z' | 'f'),
-            (None, false) => matches!(c, 'g' | 'z' | 'Z' | 'c' | 'f'),
-        };
-        if pair {
-            keys.prefix = Some(c);
+    let mut op = keys.op.as_ref().map(|(op, _, _)| *op);
+    if keys.letter.is_some() {
+        if let Some(c) = key.plain() {
+            app.find = Some(c);
+            moved(app, op, Motion::Find { c, back: false }, count);
+        }
+        return;
+    }
+    keys.seq.push(key);
+    // Keys bound after the operator's come first, so `yn` copies names
+    // instead of yanking to the next match. They do what they're bound to,
+    // unless that is the operator again (`yy`).
+    let mut found = Lookup::None;
+    if let Some((_, _, op_keys)) = &keys.op {
+        let after: Vec<Key> = op_keys.iter().chain(&keys.seq).copied().collect();
+        found = app.keymap.lookup(&after);
+        if let Lookup::Action(action) = found
+            && Some(action) != op
+        {
+            op = None;
+            keys.op = None;
+        }
+    }
+    if found == Lookup::None {
+        found = app.keymap.lookup(&keys.seq);
+    }
+    let action = match found {
+        Lookup::Action(action) => action,
+        Lookup::More => {
             app.keys = keys;
             return;
         }
-    }
-    // Before motions, so `yn` copies names instead of yanking to the next match.
-    if let Some((op, _)) = keys.op {
-        match key {
-            (None, KeyCode::Char(c), false) if c == op => {
-                let paths = lines(app, count);
-                app.set_clip(paths, op == 'd');
-                return;
-            }
-            (None, KeyCode::Char(c @ ('p' | 'n')), false) if op == 'y' => {
-                let paths = lines(app, count);
-                app.copy_text(&paths, c == 'n');
-                return;
-            }
-            _ => {}
-        }
-    }
-    if let Some(m) = motion(app, key) {
-        if let (Some('f'), KeyCode::Char(c), _) = key {
-            app.find = Some(c);
-        }
-        moved(app, keys.op.map(|(op, _)| op), m, count);
+        // Keys bound to nothing drop what was typed, an operator too.
+        Lookup::None => return,
+    };
+    let typed = std::mem::take(&mut keys.seq);
+    if action == Action::JumpToLetter {
+        keys.letter = Some(typed);
+        app.keys = keys;
         return;
     }
-    if keys.op.is_some() {
-        // Anything but a motion cancels the operator.
+    if let Some(op) = op {
+        // The operator again acts on the selection (`yy`), a move on
+        // everything up to where it lands; anything else cancels it.
+        if action == op {
+            let paths = lines(app, count);
+            app.set_clip(paths, op == Action::Cut);
+        } else if let Some(m) = motion(app, action) {
+            moved(app, Some(op), m, count);
+        }
+        return;
+    }
+    if let Some(m) = motion(app, action) {
+        moved(app, None, m, count);
         return;
     }
     if visual {
-        visual_key(app, key);
+        visual_action(app, action);
         return;
     }
-    if let (None, KeyCode::Char(op @ ('y' | 'd')), false) = key {
-        keys.op = Some((op, keys.count));
+    if action.operator() {
+        keys.op = Some((action, keys.count, typed));
         keys.count = 0;
         app.keys = keys;
         return;
     }
-    command(app, key, count);
+    run(app, action, count);
 }
 
-fn motion(app: &App, key: Key) -> Option<Motion> {
-    use KeyCode::*;
-    // In the list and columns, h and l go up and into folders instead.
+/// Where `action` moves the selection, if it is a move here.
+fn motion(app: &App, action: Action) -> Option<Motion> {
+    use Action as A;
+    // In the list and columns, left and right go up and into folders instead.
     let sideways = matches!(app.view, View::Icons | View::Gallery);
-    Some(match key {
-        (None, Down, _) | (None, Char('j'), false) | (None, Char('n'), true) => Motion::Down,
-        (None, Up, _) | (None, Char('k'), false) => Motion::Up,
-        (None, Left, _) | (None, Char('h'), false) if sideways => Motion::Left,
-        (None, Right, _) | (None, Char('l'), false) if sideways => Motion::Right,
-        (Some('g'), Char('g'), _) | (None, Home, _) => Motion::First,
-        (None, Char('G'), false) | (None, End, _) => Motion::Last,
-        (None, Char('0' | '^'), false) => Motion::RowStart,
-        (None, Char('$'), false) => Motion::RowEnd,
-        (None, Char('d'), true) => Motion::Page { halves: 1 },
-        (None, Char('u'), true) => Motion::Page { halves: -1 },
-        (None, PageDown, _) => Motion::Page { halves: 2 },
-        (None, Char('b'), true) | (None, PageUp, _) => Motion::Page { halves: -2 },
-        (None, Char('H'), false) => Motion::Screen(Align::Top),
-        (None, Char('M'), false) => Motion::Screen(Align::Middle),
-        (None, Char('L'), false) => Motion::Screen(Align::Bottom),
-        (Some('f'), Char(c), false) => Motion::Find { c, back: false },
-        (None, Char(';'), false) => Motion::Find {
+    Some(match action {
+        A::Down => Motion::Down,
+        A::Up => Motion::Up,
+        A::Left if sideways => Motion::Left,
+        A::Right if sideways => Motion::Right,
+        A::First => Motion::First,
+        A::Last => Motion::Last,
+        A::RowStart => Motion::RowStart,
+        A::RowEnd => Motion::RowEnd,
+        A::HalfPageDown => Motion::Page { halves: 1 },
+        A::HalfPageUp => Motion::Page { halves: -1 },
+        A::PageDown => Motion::Page { halves: 2 },
+        A::PageUp => Motion::Page { halves: -2 },
+        A::ScreenTop => Motion::Screen(Align::Top),
+        A::ScreenMiddle => Motion::Screen(Align::Middle),
+        A::ScreenBottom => Motion::Screen(Align::Bottom),
+        A::NextLetter => Motion::Find {
             c: app.find?,
             back: false,
         },
-        (None, Char(','), false) => Motion::Find {
+        A::PreviousLetter => Motion::Find {
             c: app.find?,
             back: true,
         },
-        (None, Char('n'), false) => Motion::Match { back: false },
-        (None, Char('N'), false) => Motion::Match { back: true },
+        A::NextMatch => Motion::Match { back: false },
+        A::PreviousMatch => Motion::Match { back: true },
         _ => return None,
     })
 }
@@ -479,7 +499,7 @@ fn seek(
 
 /// Moves the selection, or with an operator, acts on everything from the
 /// selection to where the motion lands.
-fn moved(app: &mut App, op: Option<char>, m: Motion, count: Option<usize>) {
+fn moved(app: &mut App, op: Option<Action>, m: Motion, count: Option<usize>) {
     if matches!(m, Motion::Match { .. }) && app.search.is_empty() {
         app.say("Filter with / first");
         return;
@@ -491,7 +511,7 @@ fn moved(app: &mut App, op: Option<char>, m: Motion, count: Option<usize>) {
         Some(op) => {
             let paths = app.span(app.sel, to);
             app.select(app.sel.min(to));
-            app.set_clip(paths, op == 'd');
+            app.set_clip(paths, op == Action::Cut);
         }
         None => {
             app.select(to);
@@ -509,56 +529,53 @@ fn lines(app: &App, count: Option<usize>) -> Vec<PathBuf> {
     }
 }
 
-fn visual_key(app: &mut App, key: Key) {
-    use KeyCode::*;
-    match key {
-        (None, Char(c @ ('y' | 'Y' | 'd' | 'x')), false) => {
+/// Visual mode acts on the range at once.
+fn visual_action(app: &mut App, action: Action) {
+    use Action as A;
+    match action {
+        A::Copy | A::Cut | A::CopySelection | A::CutSelection => {
             let paths = app.targets();
             app.end_visual(false);
-            app.set_clip(paths, matches!(c, 'd' | 'x'));
+            app.set_clip(paths, matches!(action, A::Cut | A::CutSelection));
         }
-        (None, Char('D'), false) | (None, Delete, _) => {
+        A::Trash => {
             let paths = app.targets();
             app.end_visual(false);
             app.ask_trash(paths);
         }
-        (None, Char('o' | 'O'), false) => app.swap_visual(),
-        (None, Char('R'), false) => {
+        A::OtherEnd => app.swap_visual(),
+        A::RenameMany => {
             let paths = app.targets();
             app.end_visual(false);
             app.start_bulk_rename(paths);
         }
-        (None, Char('v' | 'V') | Esc, _) => app.end_visual(true),
+        A::Visual | A::Clear => app.end_visual(true),
         _ => {}
     }
 }
 
-/// Normal mode keys that are neither motions nor operators.
-fn command(app: &mut App, key: Key, count: Option<usize>) {
-    use KeyCode::*;
+/// Does what `action` does in normal mode, `count` times where that means
+/// something. Moves and operators are handled before.
+fn run(app: &mut App, action: Action, count: Option<usize>) {
+    use Action as A;
     let times = count.unwrap_or(1);
-    let lists = matches!(app.view, View::List | View::Columns);
-    match key {
-        (None, Enter, _) => app.open(),
-        (Some('g'), Char('x'), _) => app.open_default(),
-        (Some('g'), Char('d'), _) => git::focus(app, false),
-        (Some('g'), Char('D'), _) => git::focus(app, true),
-        (Some('g'), Char('s'), _) => {
+    match action {
+        A::Open => app.open(),
+        A::OpenDefault => app.open_default(),
+        A::Diff => git::focus(app, false),
+        A::FullDiff => git::focus(app, true),
+        A::PickPlace => {
             // Starting at the place you're in, else the first.
             let here = app.places().position(|p| p.path == app.cwd);
             app.mode = Mode::Sidebar(here.unwrap_or(0));
         }
-        (None, Backspace, _) | (None, Char('-'), false) => {
+        // Left in the list and columns, where it isn't a move.
+        A::Parent | A::Left => {
             for _ in 0..times {
                 app.parent();
             }
         }
-        (None, Left, _) | (None, Char('h'), false) if lists => {
-            for _ in 0..times {
-                app.parent();
-            }
-        }
-        (None, Right, _) | (None, Char('l'), false) if lists => {
+        A::Right => {
             if app
                 .current()
                 .is_some_and(|e| e.is_dir || archive::kind(&e.name).is_some())
@@ -566,68 +583,74 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
                 app.open();
             }
         }
-        (None, Char('['), false) | (None, Char('o'), true) => {
+        A::Back => {
             for _ in 0..times {
                 app.go_back();
             }
         }
-        (None, Char(']') | Tab, false) | (None, Char('i'), true) => {
+        A::Forward => {
             for _ in 0..times {
                 app.go_forward();
             }
         }
-        (None, Char('~'), false) => app.home(),
-        (None, Char('/'), false) => app.mode = Mode::Filter,
-        (None, Char('f'), true) => find::open(app, Scope::Project, Kind::Files),
-        (None, Char('g'), true) => find::open(app, Scope::Project, Kind::Text),
-        (None, Char('F'), false) => find::open(app, Scope::Home, Kind::Files),
-        (None, Char(':'), false) => app.mode = Mode::Command(String::new()),
-        (None, Esc, _) => {
+        A::Home => app.home(),
+        A::Filter => app.mode = Mode::Filter,
+        A::FindFiles => find::open(app, Scope::Project, Kind::Files),
+        A::SearchText => find::open(app, Scope::Project, Kind::Text),
+        A::FindHome => find::open(app, Scope::Home, Kind::Files),
+        A::CommandLine => app.mode = Mode::Command(String::new()),
+        A::Settings => settings::open(app),
+        A::Clear => {
             if !app.filter.is_empty() {
                 app.set_filter(String::new());
             } else {
                 app.marks.clear();
             }
         }
-        (None, Char('.'), false) | (Some('z'), Char('h'), _) => app.toggle_hidden(),
-        (None, Char('s'), false) => app.cycle_sort(),
-        (None, Char('S'), false) => app.reverse_sort(),
-        (Some('z'), Char('p'), _) => app.preview = !app.preview,
-        (Some('z'), Char('v'), _) => app.toggle_values(),
-        (Some('z'), Char('m'), _) => app.toggle_mouse(),
-        (Some('z'), Char('s'), _) => app.sidebar = !app.sidebar,
-        (Some('z'), Char(c @ ('i' | 'l' | 'c' | 'g')), _) => {
-            app.view = match c {
-                'i' => View::Icons,
-                'l' => View::List,
-                'c' => View::Columns,
+        A::ToggleHidden => app.toggle_hidden(),
+        A::Sort => app.cycle_sort(),
+        A::ReverseSort => app.reverse_sort(),
+        A::TogglePreview => app.preview = !app.preview,
+        A::ToggleEnvValues => app.toggle_values(),
+        A::ToggleMouse => app.toggle_mouse(),
+        A::ToggleSidebar => app.sidebar = !app.sidebar,
+        A::ViewIcons | A::ViewList | A::ViewColumns | A::ViewGallery => {
+            app.view = match action {
+                A::ViewIcons => View::Icons,
+                A::ViewList => View::List,
+                A::ViewColumns => View::Columns,
                 _ => View::Gallery,
             };
             app.follow = true;
         }
-        (Some('z'), Char('t'), _) => app.align(Align::Top),
-        (Some('z'), Char('z'), _) => app.align(Align::Middle),
-        (Some('z'), Char('b'), _) => app.align(Align::Bottom),
-        (None, Char('e'), true) => app.scroll_by(times as isize),
-        (None, Char('y'), true) => app.scroll_by(-(times as isize)),
-        (None, Char('O'), false) => app.show_in_finder(),
-        (None, Char(c @ ('x' | 'Y')), false) => {
+        A::AlignTop => app.align(Align::Top),
+        A::AlignMiddle => app.align(Align::Middle),
+        A::AlignBottom => app.align(Align::Bottom),
+        A::ScrollDown => app.scroll_by(times as isize),
+        A::ScrollUp => app.scroll_by(-(times as isize)),
+        A::Reveal => app.show_in_finder(),
+        // Bound after another operator's keys, they act like `yy`.
+        A::Copy | A::Cut | A::CopySelection | A::CutSelection => {
             let paths = lines(app, count);
-            app.set_clip(paths, c == 'x');
+            app.set_clip(paths, matches!(action, A::Cut | A::CutSelection));
         }
-        (None, Char('p' | 'P'), false) => app.paste(),
-        (None, Char('D'), false) | (None, Delete, _) => {
+        A::CopyPath | A::CopyName => {
+            let paths = lines(app, count);
+            app.copy_text(&paths, action == A::CopyName);
+        }
+        A::Paste => app.paste(),
+        A::Trash => {
             let paths = lines(app, count);
             app.ask_trash(paths);
         }
-        (None, Char('r'), false) => app.start_rename(RenameAt::Extension),
-        (None, Char('I'), false) => app.start_rename(RenameAt::Start),
-        (None, Char('A'), false) => app.start_rename(RenameAt::End),
-        (Some('c'), Char('w'), _) => app.start_rename(RenameAt::NewStem),
-        (Some('c'), Char('c'), _) | (None, Char('C'), false) => app.start_rename(RenameAt::NewName),
-        (None, Char('a'), false) => app.new_folder(),
-        (None, Char('X'), false) => app.extract_prompt(),
-        (None, Char('R'), false) => {
+        A::Rename => app.start_rename(RenameAt::Extension),
+        A::RenameStart => app.start_rename(RenameAt::Start),
+        A::RenameEnd => app.start_rename(RenameAt::End),
+        A::ReplaceName => app.start_rename(RenameAt::NewStem),
+        A::ReplaceAll => app.start_rename(RenameAt::NewName),
+        A::NewFolder => app.new_folder(),
+        A::Extract => app.extract_prompt(),
+        A::RenameMany => {
             // With nothing marked, every item shown.
             let paths = if app.marks.is_empty() {
                 app.span(0, usize::MAX)
@@ -636,26 +659,28 @@ fn command(app: &mut App, key: Key, count: Option<usize>) {
             };
             app.start_bulk_rename(paths);
         }
-        (None, Char('w'), false) => app.tasks.open(),
-        (None, Char('u'), false) => app.undo(false),
-        (None, Char('r'), true) => app.undo(true),
-        (None, Char('m'), false) => {
+        A::Tasks => app.tasks.open(),
+        A::Undo => app.undo(false),
+        A::Redo => app.undo(true),
+        A::Mark => {
             for _ in 0..times {
                 app.toggle_mark();
             }
         }
-        (None, Char('v' | 'V'), false) => app.start_visual(),
-        (None, Char(' '), false) if app.current().is_some() => app.mode = Mode::QuickLook,
-        (None, Char('?'), false) => app.mode = Mode::Help,
-        (None, Char('t'), false) => tabs::open(app, app.cwd.clone()),
-        (Some('g'), Char('t'), _) => tabs::next(app, count),
-        (Some('g'), Char('T'), _) => tabs::prev(app, count),
-        (None, Char('q'), false) => tabs::close_current(app),
-        (Some('Z'), Char('Z' | 'Q'), _) => app.quit = true,
-        (None, Char('Q'), false) => {
+        A::Visual => app.start_visual(),
+        A::QuickLook if app.current().is_some() => app.mode = Mode::QuickLook,
+        A::Help => app.mode = Mode::Help,
+        A::NewTab => tabs::open(app, app.cwd.clone()),
+        A::NextTab => tabs::next(app, count),
+        A::PreviousTab => tabs::prev(app, count),
+        A::CloseTab => tabs::close_current(app),
+        A::Quit => app.quit = true,
+        A::QuitStayPut => {
             app.stay_put = true;
             app.quit = true;
         }
+        // Moves that can't move here, `f` before its letter, and `o`
+        // outside visual mode.
         _ => {}
     }
 }
@@ -675,6 +700,7 @@ fn ex(app: &mut App, line: &str) {
         "qa" | "qa!" | "qall" | "wqa" | "xa" => app.quit = true,
         "cd" => app.cd(arg),
         "h" | "help" => app.mode = Mode::Help,
+        "set" | "settings" => settings::open(app),
         _ => app.fail(format!("Unknown command: {line}")),
     }
 }
@@ -863,6 +889,9 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
     if matches!(app.mode, Mode::Find) {
         return find::mouse(app, m);
     }
+    if matches!(app.mode, Mode::Settings(_)) {
+        return settings::mouse(app, m);
+    }
     if app.tasks.is_open() {
         return tasks::mouse(app, m);
     }
@@ -900,6 +929,10 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 // A key hint does what its key does, in whatever mode drew it.
                 Some(Hit::Key(code)) => {
                     key(app, KeyEvent::new(code, KeyModifiers::NONE));
+                    return true;
+                }
+                Some(Hit::Act(action)) => {
+                    run(app, action, None);
                     return true;
                 }
                 Some(Hit::Menu(i)) => {
@@ -1043,7 +1076,13 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         Hit::Diff => git::focus(app, double),
         Hit::Tab(i) => tabs::switch(app, i),
         Hit::CloseTab(i) => tabs::close(app, i),
-        Hit::Text | Hit::Key(_) | Hit::Menu(_) | Hit::Background | Hit::Found(_) => {}
+        Hit::Text
+        | Hit::Key(_)
+        | Hit::Act(_)
+        | Hit::Setting(..)
+        | Hit::Menu(_)
+        | Hit::Background
+        | Hit::Found(_) => {}
     }
 }
 

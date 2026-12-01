@@ -1,4 +1,5 @@
 mod archive;
+mod config;
 mod diacritics;
 mod doc;
 mod editor;
@@ -23,7 +24,7 @@ mod tui;
 mod view;
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -141,6 +142,18 @@ impl Cli {
         term.tty && !printed && folder
     }
 
+    /// The config's settings, where no flag says otherwise. A flag can only
+    /// turn one on.
+    fn configure(&mut self, prefs: &config::Prefs) {
+        self.all |= prefs.hidden;
+        self.reverse |= prefs.reverse;
+        self.dirs_first |= prefs.folders_first;
+        if !(self.by_date || self.by_size || self.by_kind) {
+            self.sort = self.sort.or(Some(prefs.sort));
+        }
+        self.icons = Some(Icons::resolve(self.icons, prefs.icons));
+    }
+
     fn sort(&self) -> Sort {
         let key = self.sort.unwrap_or(if self.by_date {
             SortKey::Date
@@ -164,7 +177,7 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == thumb::web::HELPER) {
         return thumb::web::helper(&args[1..]);
     }
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     if let Some(shell) = cli.init {
         print!("{}", shell::init(shell));
         return ExitCode::SUCCESS;
@@ -175,6 +188,8 @@ fn main() -> ExitCode {
     if cli.uninstall {
         return setup::uninstall();
     }
+    let config = config::load();
+    cli.configure(&config.prefs);
     let term = Term::detect();
     if term.tmux_hint {
         eprintln!("{}", term::TMUX_HINT);
@@ -190,6 +205,8 @@ fn main() -> ExitCode {
             start,
             show_hidden: cli.all,
             sort: cli.sort(),
+            icons: cli.icons.unwrap_or_default(),
+            config,
             cwd_file: cli.cwd_file.clone(),
         };
         return match tui::run(&term, opts) {
@@ -201,6 +218,11 @@ fn main() -> ExitCode {
         };
     }
 
+    // The browser shows these itself.
+    for (n, why) in &config.errors {
+        let path = config.file.path().unwrap_or(Path::new("config"));
+        eprintln!("lsd: {} line {n}: {why}", path.display());
+    }
     match list(&cli, &term) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -254,7 +276,7 @@ fn list(cli: &Cli, term: &Term) -> io::Result<bool> {
         term,
         thumbs: Thumbnailer::new(),
         size: cli.size,
-        icons: Icons::resolve(cli.icons),
+        icons: cli.icons.unwrap_or_default(),
     };
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());

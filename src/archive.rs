@@ -531,10 +531,8 @@ impl Out<'_> {
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                         return Err(clash(&rel));
                     }
-                    // Windows makes links only in Developer Mode or for an
-                    // admin. The archive's other items still come out.
-                    Err(err) if cfg!(windows) && err.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {
-                    }
+                    // The archive's other items still come out.
+                    Err(err) if not_allowed(&err) => {}
                     Err(err) => return Err(err),
                 }
             }
@@ -573,8 +571,11 @@ impl Out<'_> {
     }
 }
 
-/// Windows' ERROR_PRIVILEGE_NOT_HELD.
-const PRIVILEGE_NOT_HELD: i32 = 1314;
+/// Whether `err` is Windows refusing a link: it makes them only in Developer
+/// Mode or for an admin (ERROR_PRIVILEGE_NOT_HELD).
+fn not_allowed(err: &io::Error) -> bool {
+    cfg!(windows) && err.raw_os_error() == Some(1314)
+}
 
 /// Removes a link, which on Windows may be a link to a folder.
 fn remove_link(path: &Path) -> io::Result<()> {

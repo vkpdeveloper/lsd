@@ -2,6 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     { "source": "/install.sh", "destination": "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh" },
-    { "source": "/uninstall.sh", "destination": "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/uninstall.sh" }
+    { "source": "/uninstall.sh", "destination": "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/uninstall.sh" },
+    { "source": "/install.ps1", "destination": "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.ps1" },
+    { "source": "/uninstall.ps1", "destination": "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/uninstall.ps1" }
   ]
 }

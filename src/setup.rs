@@ -1,15 +1,29 @@
-//! Looking after lsd itself: `--update` and `--uninstall`.
+//! Looking after lsd itself: `--update` and `--uninstall`. They run the same
+//! scripts as installing and removing by hand: install.sh and uninstall.sh,
+//! or on Windows install.ps1 and uninstall.ps1.
 
 use std::io;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 const LATEST_RELEASE: &str = "https://api.github.com/repos/vkpdeveloper/lsd/releases/latest";
-const INSTALL_SH: &str = "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh";
+#[cfg(unix)]
+const INSTALL: (&str, &str) = (
+    "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh",
+    "install.sh",
+);
+#[cfg(windows)]
+const INSTALL: (&str, &str) = (
+    "https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.ps1",
+    "install.ps1",
+);
 
 /// The script behind `curl .../uninstall.sh | sh`, so both remove the same
 /// things and leave LSDeluxe's `lsd` alone.
-const UNINSTALL_SH: &str = include_str!("../uninstall.sh");
+#[cfg(unix)]
+const UNINSTALL: (&str, &str) = (include_str!("../uninstall.sh"), "uninstall.sh");
+#[cfg(windows)]
+const UNINSTALL: (&str, &str) = (include_str!("../uninstall.ps1"), "uninstall.ps1");
 
 pub fn update() -> ExitCode {
     let exe = std::env::current_exe().ok();
@@ -21,14 +35,15 @@ pub fn update() -> ExitCode {
         println!("lsd {current} is the latest version.");
         return ExitCode::SUCCESS;
     }
-    let script = match fetch(INSTALL_SH) {
+    let (url, name) = INSTALL;
+    let script = match fetch(url) {
         Ok(script) => String::from_utf8_lossy(&script).into_owned(),
         Err(err) => {
             eprintln!("lsd: couldn't download the installer: {err}");
             return ExitCode::FAILURE;
         }
     };
-    if run_script(&script, "install.sh", exe.as_deref()) {
+    if run_script(&script, name, exe.as_deref()) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -37,7 +52,8 @@ pub fn update() -> ExitCode {
 
 pub fn uninstall() -> ExitCode {
     let exe = std::env::current_exe().ok();
-    if run_script(UNINSTALL_SH, "uninstall.sh", exe.as_deref()) {
+    let (script, name) = UNINSTALL;
+    if run_script(script, name, exe.as_deref()) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -48,20 +64,44 @@ pub fn uninstall() -> ExitCode {
 /// $LSD_INSTALL_DIR first, so point that at this lsd's folder, which may not
 /// be on the PATH.
 fn run_script(script: &str, name: &str, exe: Option<&Path>) -> bool {
-    let mut sh = Command::new("sh");
-    sh.arg("-c").arg(script).arg(name);
+    let mut shell = shell(script, name);
     if let Some(dir) = exe.and_then(Path::parent)
         && std::env::var_os("LSD_INSTALL_DIR").is_none()
     {
-        sh.env("LSD_INSTALL_DIR", dir);
+        shell.env("LSD_INSTALL_DIR", dir);
     }
-    match sh.status() {
+    match shell.status() {
         Ok(status) => status.success(),
         Err(err) => {
-            eprintln!("lsd: couldn't run sh: {err}");
+            let program = shell.get_program().to_string_lossy().into_owned();
+            eprintln!("lsd: couldn't run {program}: {err}");
             false
         }
     }
+}
+
+#[cfg(unix)]
+fn shell(script: &str, name: &str) -> Command {
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(script).arg(name);
+    sh
+}
+
+/// PowerShell takes the script as base64 of its UTF-16, which no quoting
+/// can break.
+#[cfg(windows)]
+fn shell(script: &str, _name: &str) -> Command {
+    use base64::Engine;
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut ps = Command::new("powershell");
+    ps.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+    ])
+    .arg(base64::engine::general_purpose::STANDARD.encode(utf16));
+    ps
 }
 
 /// Downloads with curl, or wget, like install.sh, and like it doesn't wait

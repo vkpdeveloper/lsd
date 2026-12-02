@@ -20,9 +20,9 @@ bunx serve out
 check the code.
 
 The site lives at [lsd.today](https://lsd.today), on Vercel. `vercel.json`
-serves `install.sh` and `uninstall.sh` from the repository's `main` branch at
-`lsd.today/install.sh` and `lsd.today/uninstall.sh`, so the install command
-stays short.
+serves `install.sh` and `uninstall.sh`, and Windows' `install.ps1` and
+`uninstall.ps1`, from the repository's `main` branch at `lsd.today`, for
+example `lsd.today/install.sh`, so the install commands stay short.
 
 ## The demo
 

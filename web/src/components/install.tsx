@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { type Place, track } from "@/lib/analytics";
 
-export const INSTALL = "curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh | sh";
+export const INSTALL = "curl -fsSL https://lsd.today/install.sh | sh";
 export const RELEASES = "https://github.com/vkpdeveloper/lsd/releases/latest";
 
 export function Install({ place }: { place: Place }) {

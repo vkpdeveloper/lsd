@@ -9,6 +9,8 @@
 with vim keys, a preview pane, Quick Look and file operations. It also prints
 files with real thumbnails, like `ls`.
 
+Try it in your browser at [lsd.today](https://lsd.today).
+
 - Thumbnails for pictures, videos, PDFs, book covers and app icons, from
   QuickLook on macOS and the freedesktop thumbnailers on Linux. Code and
   JSON preview as colored text, and Markdown as formatted text.
@@ -50,7 +52,7 @@ files with real thumbnails, like `ls`.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh | sh
+curl -fsSL https://lsd.today/install.sh | sh
 ```
 
 It works on macOS (Apple silicon and Intel) and Linux (x86_64 and ARM, any
@@ -62,13 +64,13 @@ Leaf's own installer, unless you already have it. To update lsd later, run
 To put lsd somewhere else, set `LSD_INSTALL_DIR`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh | LSD_INSTALL_DIR=~/bin sh
+curl -fsSL https://lsd.today/install.sh | LSD_INSTALL_DIR=~/bin sh
 ```
 
 To uninstall lsd and its thumbnail cache, run `lsd --uninstall`, or:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/uninstall.sh | sh
+curl -fsSL https://lsd.today/uninstall.sh | sh
 ```
 
 Either way, it leaves Leaf and your shell config alone, and tells you what's

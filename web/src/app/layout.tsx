@@ -21,12 +21,9 @@ const title = "LSD: a Finder window in your terminal";
 const description =
   "lsd is ls + display: a terminal file manager for macOS and Linux with vim keys, pictures, previews, undo and a Trash with Put Back. Try it right in your browser.";
 
-// Set SITE_URL when building for a real domain, so shared links get a
-// full address for their preview picture.
-const site = process.env.SITE_URL;
-
 export const metadata: Metadata = {
-  metadataBase: site ? new URL(site) : undefined,
+  // Gives shared links a full address for their preview picture.
+  metadataBase: new URL("https://lsd.today"),
   title,
   description,
   openGraph: { title, description, type: "website", images: ["/social-preview.png"] },

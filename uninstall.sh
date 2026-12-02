@@ -1,7 +1,7 @@
 #!/bin/sh
 # Removes lsd and its thumbnail cache:
 #
-#   curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/uninstall.sh | sh
+#   curl -fsSL https://lsd.today/uninstall.sh | sh
 #
 # `lsd --uninstall` runs this same script, built into lsd, with
 # LSD_INSTALL_DIR set to the folder of the lsd that ran it.
@@ -113,7 +113,7 @@ main() {
   remove_cache
   notes
   say ""
-  say "  To install lsd again: curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh | sh"
+  say "  To install lsd again: curl -fsSL https://lsd.today/install.sh | sh"
 }
 
 main "$@"

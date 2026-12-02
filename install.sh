@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs lsd, then Leaf, the reader lsd opens documents in:
 #
-#   curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh | sh
+#   curl -fsSL https://lsd.today/install.sh | sh
 #
 # lsd comes prebuilt from the latest GitHub release for macOS (Apple silicon
 # and Intel) and Linux (x86_64 and ARM). The download is checked against its

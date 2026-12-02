@@ -2,7 +2,7 @@
   "fps": 30,
   "duration": 20,
   "bpm": 144,
-  "install": "curl -fsSL https://raw.githubusercontent.com/vkpdeveloper/lsd/main/install.sh | sh",
+  "install": "curl -fsSL https://lsd.today/install.sh | sh",
   "sober": { "type1": [1, 0.6], "enter1": [1, 2], "type2": [2, 0], "tab": [2, 2], "enter2": [2, 3] },
   "drop": [3, 0],
   "script": [

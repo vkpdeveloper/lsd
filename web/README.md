@@ -19,15 +19,10 @@ bunx serve out
 `bun run dev` starts the dev server. `bun run typecheck` and `bun run lint`
 check the code.
 
-Set `SITE_URL` when building for the real domain, so the social preview image
-gets an absolute address:
-
-```sh
-SITE_URL=https://example.com bun run build
-```
-
-The site expects to live at the root of its domain. Hosting it under a path
-needs `basePath` in `next.config.ts`.
+The site lives at [lsd.today](https://lsd.today), on Vercel. `vercel.json`
+serves `install.sh` and `uninstall.sh` from the repository's `main` branch at
+`lsd.today/install.sh` and `lsd.today/uninstall.sh`, so the install command
+stays short.
 
 ## The demo
 

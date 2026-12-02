@@ -2,9 +2,7 @@
 
 import { useState } from "react";
 import { type Place, track } from "@/lib/analytics";
-
-export const INSTALL = "curl -fsSL https://lsd.today/install.sh | sh";
-export const RELEASES = "https://github.com/vkpdeveloper/lsd/releases/latest";
+import { INSTALL } from "@/lib/links";
 
 export function Install({ place }: { place: Place }) {
   const [copied, setCopied] = useState(false);

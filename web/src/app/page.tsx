@@ -1,10 +1,11 @@
 import { Headline } from "@/components/headline";
-import { Install, RELEASES } from "@/components/install";
+import { Install } from "@/components/install";
 import { Keypad } from "@/components/keypad";
 import { Logo, Rings } from "@/components/logo";
 import { Out } from "@/components/out";
 import { Terminal } from "@/components/terminal";
 import { Tries } from "@/components/tries";
+import { INSTALL, RELEASES } from "@/lib/links";
 
 const REPO = "https://github.com/vkpdeveloper/lsd";
 
@@ -28,6 +29,77 @@ const PRINTS: [command: string, does: string][] = [
   ["lsd --df", "what fills the disk, and what can be cleared"],
 ];
 
+// Shown on the page and given to search engines as structured data, so the
+// two always say the same thing.
+const QUESTIONS: [question: string, answer: string][] = [
+  [
+    "What is lsd?",
+    "lsd is a free, open source file manager that runs in a terminal on macOS and Linux. It shows files the way Finder does, with thumbnails, a sidebar, tabs, a preview pane and Quick Look, and you drive it with vim keys or the mouse. With a flag such as -l, or in a pipe, it prints a listing and exits, like ls.",
+  ],
+  [
+    "Is this the lsd that Homebrew installs?",
+    "No. brew install lsd installs LSDeluxe (lsd-rs/lsd), a different project that replaces ls with a colored listing with icons. This lsd is a file manager, and it installs with the curl command on this page. Both put a command called lsd on your computer, and the one that comes first on your PATH runs.",
+  ],
+  [
+    "How do I install lsd?",
+    `Run ${INSTALL} in a terminal. It downloads lsd from the latest GitHub release, checks it against its SHA-256 and puts it in ~/.local/bin. lsd --update updates it and lsd --uninstall removes it.`,
+  ],
+  [
+    "Which terminals show pictures?",
+    "Ghostty, kitty, Rex, WezTerm and iTerm2 show real pictures. Other terminals, such as Alacritty and Terminal.app, show colored half blocks instead. In tmux, pictures need allow-passthrough turned on, and lsd offers to do that.",
+  ],
+  [
+    "What does lsd cost?",
+    "Nothing. lsd is open source under the MIT license, and the code is on GitHub at vkpdeveloper/lsd.",
+  ],
+];
+
+const SITE = "https://lsd.today";
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${SITE}/#site`,
+      url: SITE,
+      name: "lsd",
+      description: "The home of lsd, a terminal file manager for macOS and Linux.",
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${SITE}/#lsd`,
+      name: "lsd",
+      description:
+        "A file manager for the terminal, like Finder with vim keys: thumbnails, a preview pane, Quick Look, tabs, undo and a Trash with Put Back. With a flag it prints files with thumbnails, like ls.",
+      disambiguatingDescription:
+        "Not LSDeluxe (lsd-rs/lsd), the ls replacement that brew install lsd installs. This lsd is a file manager by vkpdeveloper.",
+      url: SITE,
+      image: `${SITE}/social-preview.png`,
+      applicationCategory: "UtilitiesApplication",
+      applicationSubCategory: "Terminal file manager",
+      operatingSystem: "macOS, Linux",
+      programmingLanguage: "Rust",
+      license: "https://opensource.org/license/mit",
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      downloadUrl: RELEASES,
+      installUrl: SITE,
+      sameAs: [REPO],
+      author: { "@type": "Person", name: "vkpdeveloper", url: "https://github.com/vkpdeveloper" },
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${SITE}/#questions`,
+      mainEntity: QUESTIONS.map(([name, text]) => ({
+        "@type": "Question",
+        name,
+        acceptedAnswer: { "@type": "Answer", text },
+      })),
+    },
+  ],
+};
+
 const wrap = "mx-auto w-full max-w-[1180px] px-3 sm:px-8";
 
 export default function Home() {
@@ -35,6 +107,10 @@ export default function Home() {
     // The rings behind the headline hang off the right edge. Clipping here,
     // on a real box, is what keeps a phone from panning sideways to them.
     <div className="overflow-x-clip">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
+      />
       <header className={`${wrap} flex items-center justify-between py-5`}>
         <a href="#top" aria-label="lsd">
           <Logo className="h-7 w-auto" />
@@ -108,6 +184,18 @@ export default function Home() {
                   {command}
                 </dt>
                 <dd>{does}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+
+        <section id="questions" className={`${wrap} pb-16 sm:pb-24`}>
+          <h2 className="heading">Questions</h2>
+          <dl className="mt-8 grid max-w-[46rem] gap-y-8">
+            {QUESTIONS.map(([question, answer]) => (
+              <div key={question}>
+                <dt className="font-bold">{question}</dt>
+                <dd className="mt-1.5 text-sm leading-relaxed text-muted">{answer}</dd>
               </div>
             ))}
           </dl>

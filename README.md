@@ -1,13 +1,18 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/lsd-logo-dark.svg">
-    <img src="assets/lsd-logo-light.svg" alt="lsd" width="200">
+    <img src="assets/lsd-logo-light.svg" alt="lsd, a terminal file manager" width="200">
   </picture>
 </h1>
 
-`ls` + display. `lsd` opens a Finder window in your terminal: a full browser
-with vim keys, a preview pane, Quick Look and file operations. It also prints
-files with real thumbnails, like `ls`.
+lsd is a file manager for the terminal, on macOS and Linux. It opens a Finder
+window in your terminal: a full browser with vim keys, a preview pane, Quick
+Look and file operations. It also prints files with real thumbnails, like
+`ls`. The name is `ls` + display. lsd is written in Rust, free, and MIT
+licensed.
+
+This is not [LSDeluxe](https://github.com/lsd-rs/lsd), the `ls` replacement
+that `brew install lsd` installs. See [Questions](#questions).
 
 Try it in your browser at [lsd.today](https://lsd.today).
 
@@ -883,6 +888,36 @@ counts from the next time. To stop it, turn off Usage stats in settings
 goes when you send it.
 
 Only the release builds send anything. lsd built from source doesn't.
+
+## Questions
+
+### What is lsd?
+
+lsd is a free, open source file manager that runs in a terminal on macOS and
+Linux. It shows files the way Finder does, with thumbnails, a sidebar, tabs,
+a preview pane and Quick Look, and you drive it with vim keys or the mouse.
+With a flag such as `-l`, or in a pipe, it prints a listing and exits, like
+`ls`.
+
+### Is this the lsd that Homebrew installs?
+
+No. `brew install lsd` installs [LSDeluxe](https://github.com/lsd-rs/lsd), a
+different project that replaces `ls` with a colored listing with icons. This
+lsd is a file manager, and it installs with the command under
+[Install](#install). Both put a command called `lsd` on your computer, and
+the one that comes first on your `PATH` runs. Uninstalling this lsd leaves
+LSDeluxe alone.
+
+### Which terminals show pictures?
+
+Ghostty, kitty, Rex, WezTerm and iTerm2 show real pictures. Other terminals,
+such as Alacritty and Terminal.app, show colored half blocks instead. See
+[Terminals](#terminals).
+
+### Can I try it without installing it?
+
+Yes. [lsd.today](https://lsd.today) runs a copy of lsd in the browser, on a
+pretend disk, with the same keys and mouse.
 
 ## Credits
 

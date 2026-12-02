@@ -17,17 +17,26 @@ const openMono = localFont({
   adjustFontFallback: false,
 });
 
-const title = "LSD: a Finder window in your terminal";
+const title = "LSD: a terminal file manager, like Finder with vim keys";
 const description =
-  "lsd is ls + display: a terminal file manager for macOS and Linux with vim keys, pictures, previews, undo and a Trash with Put Back. Try it right in your browser.";
+  "lsd is a free terminal file manager for macOS and Linux, like Finder with vim keys: thumbnails, previews, Quick Look, tabs and undo. Try it in your browser.";
+const image = {
+  url: "/social-preview.png",
+  width: 1200,
+  height: 630,
+  alt: "lsd, a Finder window in your terminal, showing a folder as icons with a sidebar and tabs",
+};
 
 export const metadata: Metadata = {
   // Gives shared links a full address for their preview picture.
   metadataBase: new URL("https://lsd.today"),
   title,
   description,
-  openGraph: { title, description, type: "website", images: ["/social-preview.png"] },
-  twitter: { card: "summary_large_image", title, description, images: ["/social-preview.png"] },
+  applicationName: "lsd",
+  // www.lsd.today serves the same page, so say which address is the real one.
+  alternates: { canonical: "/" },
+  openGraph: { title, description, type: "website", url: "/", siteName: "lsd", locale: "en_US", images: [image] },
+  twitter: { card: "summary_large_image", title, description, images: [image] },
 };
 
 export const viewport: Viewport = { themeColor: "#0b0a10", colorScheme: "dark" };

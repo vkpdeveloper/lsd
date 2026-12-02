@@ -64,6 +64,17 @@ jobs:
 
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+      # The image's chromium is a bare snapshot that aborts here: Ubuntu
+      # keeps it from making the namespaces its sandbox needs. lsd would pick
+      # it before Google Chrome for web page previews, so it goes. Chrome's
+      # first start on a new machine takes longer than a preview may, so it
+      # starts once here.
+      - name: Use Google Chrome for web page previews
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm /usr/bin/chromium /usr/bin/chromium-browser
+          google-chrome --headless --disable-gpu --no-first-run --user-data-dir="$(mktemp -d)" --screenshot="$(mktemp -u).png" about:blank
+
       - run: cargo test --locked
 
       # lsd --uninstall runs uninstall.ps1 on the lsd that is running, which

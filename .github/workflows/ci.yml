@@ -64,16 +64,21 @@ jobs:
 
       - run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The image's chromium is a bare snapshot that aborts here: Ubuntu
-      # keeps it from making the namespaces its sandbox needs. lsd would pick
-      # it before Google Chrome for web page previews, so it goes. Chrome's
-      # first start on a new machine takes longer than a preview may, so it
-      # starts once here.
-      - name: Use Google Chrome for web page previews
-        if: runner.os == 'Linux'
+      # Web page previews use Chrome on Linux and Windows. Its first start on
+      # a new machine takes longer than a preview may, so it starts once
+      # here. On Linux the image's chromium goes first: it is a bare snapshot
+      # that aborts there, as Ubuntu keeps it from making the namespaces its
+      # sandbox needs, and lsd would pick it before Google Chrome.
+      - name: Start Chrome once
+        if: runner.os != 'macOS'
         run: |
-          sudo rm /usr/bin/chromium /usr/bin/chromium-browser
-          google-chrome --headless --disable-gpu --no-first-run --user-data-dir="$(mktemp -d)" --screenshot="$(mktemp -u).png" about:blank
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo rm /usr/bin/chromium /usr/bin/chromium-browser
+            chrome=google-chrome
+          else
+            chrome="$(cygpath "$PROGRAMFILES")/Google/Chrome/Application/chrome.exe"
+          fi
+          "$chrome" --headless --disable-gpu --no-first-run --user-data-dir="$RUNNER_TEMP/chrome" --screenshot="$RUNNER_TEMP/blank.png" about:blank
 
       - run: cargo test --locked
 

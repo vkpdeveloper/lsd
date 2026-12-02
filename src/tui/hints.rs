@@ -17,7 +17,7 @@ use ratatui::widgets::{Clear, Widget};
 use super::app::{App, Hit, Mode};
 use super::keymap::{self, ACTIONS, Action, Group, Key, Keymap, Lookup};
 use super::theme::Theme;
-use super::ui::{Ctx, fill, keys, keys_at, keys_width, text, text_right};
+use super::ui::{Ctx, edit_line, fill, keys, keys_at, keys_width, text, text_right};
 use super::{db, extract, table, tasks};
 use crate::entry::Entry;
 use crate::git::Status;
@@ -703,11 +703,15 @@ fn arrange(groups: &[Vec<Pair>], room: u16) -> Vec<Vec<Pair>> {
     vec![all]
 }
 
-/// The `?` list over the browser, scrolled by `App::help_top`, with its
-/// own footer.
+/// The `?` list over the browser, narrowed by `App::help_search` and
+/// scrolled by `App::help_top`, with its own footer.
 pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
-    let list = key_list(&app.keymap);
-    let groups: Vec<(&str, &[Pair])> = list.iter().map(|(n, p)| (*n, p.as_slice())).collect();
+    let list = search(key_list(&app.keymap), &app.help_search);
+    let none = format!("No keys match “{}”", app.help_search);
+    let mut groups: Vec<(&str, &[Pair])> = list.iter().map(|(n, p)| (*n, p.as_slice())).collect();
+    if groups.is_empty() {
+        groups.push((&none, &[]));
+    }
     let (top, scrolls) = panel(buf, area, &groups, app.help_top, th);
     app.help_top = top;
     let footer = Rect {
@@ -716,19 +720,63 @@ pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         ..area
     };
     Clear.render(footer, buf);
-    let pairs: &[(&str, &str)] = if scrolls {
-        &[("j k", "Scroll"), ("Esc", "Close")]
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if app.help_typing {
+        pairs.extend([("Enter", "Done"), ("Esc", "Clear")]);
     } else {
-        &[("Esc", "Close")]
-    };
-    keys(
-        buf,
-        footer.x + 2,
-        footer.y,
-        footer.width.saturating_sub(4),
-        pairs,
-        th,
-    );
+        let slash = if app.help_search.is_empty() {
+            "Search"
+        } else {
+            "Edit"
+        };
+        pairs.push(("/", slash));
+        if scrolls {
+            pairs.push(("j k", "Scroll"));
+        }
+        let esc = if app.help_search.is_empty() {
+            "Close"
+        } else {
+            "Clear"
+        };
+        pairs.push(("Esc", esc));
+    }
+    let (mut x, mut w) = (footer.x + 2, footer.width.saturating_sub(4));
+    // The search, as it's typed or as it narrows the list, in what the keys
+    // leave, though never less than a third.
+    if app.help_typing || !app.help_search.is_empty() {
+        let typed: Vec<char> = format!("/{}", app.help_search).chars().collect();
+        let room = w.saturating_sub(keys_width(&pairs) + 2).max(w / 3);
+        let tw = (typed.len() as u16 + 1).min(room);
+        let style = if app.help_typing {
+            Style::new()
+        } else {
+            th.dim
+        };
+        let line = Rect::new(x, footer.y, tw, 1);
+        edit_line(buf, line, &typed, typed.len(), app.help_typing, style);
+        x += tw + 2;
+        w = w.saturating_sub(tw + 2);
+    }
+    keys(buf, x, footer.y, w, &pairs, th);
+}
+
+/// The keys whose group, keys or label hold every word of `query`, ignoring
+/// case: "tab" finds the Tabs group, "copy path" finds `yp`. Groups left
+/// without keys go.
+fn search(list: Vec<(&'static str, Vec<Pair>)>, query: &str) -> Vec<(&'static str, Vec<Pair>)> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    list.into_iter()
+        .map(|(group, mut pairs)| {
+            let name = group.to_lowercase();
+            pairs.retain(|(key, label)| {
+                let all = format!("{name} {} {}", key.to_lowercase(), label.to_lowercase());
+                words.iter().all(|w| all.contains(w))
+            });
+            (group, pairs)
+        })
+        .filter(|(_, pairs)| !pairs.is_empty())
+        .collect()
 }
 
 /// A line of a key list.
@@ -1234,6 +1282,23 @@ mod tests {
         let cols = arrange(&groups, 106);
         let pair = |k: &str, l: &str| (k.to_string(), l.to_string());
         assert!(cols.contains(&vec![pair("d", "Diff"), pair("D", "Full-screen diff")]));
+    }
+
+    #[test]
+    fn searching_the_key_list_needs_every_word() {
+        let map = Keymap::default();
+        let found = |query: &str| search(key_list(&map), query);
+        let copy_path = found("COPY path");
+        assert_eq!(copy_path.len(), 1);
+        assert!(copy_path[0].1.contains(&("yp".into(), "Copy path".into())));
+        // A group's name finds all of its keys.
+        let tabs = found("tabs");
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].0, "Tabs");
+        let all = key_list(&map);
+        assert_eq!(Some(&tabs[0]), all.iter().find(|(name, _)| *name == "Tabs"));
+        assert!(found("no such key").is_empty());
+        assert_eq!(found("").len(), Group::ALL.len());
     }
 
     #[test]

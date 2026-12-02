@@ -276,9 +276,13 @@ fn key(app: &mut App, k: KeyEvent) {
     }
 }
 
-/// Keys in the `?` list: moves scroll it, anything else closes it.
+/// Keys in the `?` list: moves scroll it, `/` searches it, anything else
+/// closes it.
 fn help(app: &mut App, k: KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    if app.help_typing {
+        return help_search(app, k);
+    }
     let by: isize = match k.code {
         KeyCode::Char('j') | KeyCode::Down => 1,
         KeyCode::Char('k') | KeyCode::Up => -1,
@@ -286,14 +290,62 @@ fn help(app: &mut App, k: KeyEvent) {
         KeyCode::Char('u') if ctrl => -10,
         KeyCode::PageDown => 20,
         KeyCode::PageUp => -20,
-        _ => {
-            app.mode = Mode::Normal;
+        KeyCode::Char('/') => {
+            app.help_typing = true;
+            return;
+        }
+        // Esc takes back a search first.
+        KeyCode::Esc if !app.help_search.is_empty() => {
+            app.help_search.clear();
             app.help_top = 0;
             return;
         }
+        _ => return close_help(app),
     };
     // Drawing holds it to the end of the list.
     app.help_top = app.help_top.saturating_add_signed(by);
+}
+
+/// Typing a search in the `?` list, which narrows as it goes.
+fn help_search(app: &mut App, k: KeyEvent) {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let text = &mut app.help_search;
+    match k.code {
+        // Done typing, and the list stays narrowed.
+        KeyCode::Enter => {
+            app.help_typing = false;
+            return;
+        }
+        KeyCode::Down => {
+            app.help_top = app.help_top.saturating_add(1);
+            return;
+        }
+        KeyCode::Up => {
+            app.help_top = app.help_top.saturating_sub(1);
+            return;
+        }
+        KeyCode::Esc => {
+            text.clear();
+            app.help_typing = false;
+        }
+        KeyCode::Backspace => {
+            if text.pop().is_none() {
+                app.help_typing = false;
+            }
+        }
+        KeyCode::Char('u') if ctrl => text.clear(),
+        KeyCode::Char('w') if ctrl => delete_word(text),
+        KeyCode::Char(c) if !ctrl => text.push(c),
+        _ => return,
+    }
+    app.help_top = 0;
+}
+
+fn close_help(app: &mut App) {
+    app.mode = Mode::Normal;
+    app.help_top = 0;
+    app.help_search.clear();
+    app.help_typing = false;
 }
 
 /// Normal and visual mode: keys go through the keymap.
@@ -1033,9 +1085,12 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 _ => {}
             }
             match app.mode {
-                Mode::Help | Mode::Confirm(_) | Mode::Extract(_) | Mode::Compress(_) => {
+                Mode::Help => {
+                    close_help(app);
+                    return true;
+                }
+                Mode::Confirm(_) | Mode::Extract(_) | Mode::Compress(_) => {
                     app.mode = Mode::Normal;
-                    app.help_top = 0;
                     return true;
                 }
                 // A click outside the picker closes it.

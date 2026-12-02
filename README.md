@@ -126,7 +126,8 @@ Printing (`lsd -l`, `lsd data.json`, `lsd | head`) works as before.
 
 The browser reads keys like vim. Counts work with moves and commands (`5j`,
 `3dd`, `10G`), and `y` and `d` take any move (`yG`, `d3j`). Press `?` for the
-list inside lsd, grouped by task.
+list inside lsd, grouped by task, and `/` there to search it: `copy path`
+finds `yp`.
 
 The bottom line shows the few keys that fit what is selected: `Enter Read`
 on a document, `X Extract` on an archive, `gd Diff` on a file git sees

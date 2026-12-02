@@ -325,6 +325,9 @@ pub struct App {
     pub status: Option<Status>,
     /// Lines of the `?` list scrolled off the top.
     pub help_top: usize,
+    /// What the `?` list is narrowed to, and whether it's being typed.
+    pub help_search: String,
+    pub help_typing: bool,
     pub preview: bool,
     /// The file whose text preview the wheel scrolled, and how many lines.
     text_top: (PathBuf, usize),
@@ -449,6 +452,8 @@ impl App {
             error: None,
             status: None,
             help_top: 0,
+            help_search: String::new(),
+            help_typing: false,
             preview: true,
             text_top: (PathBuf::new(), 0),
             mouse: true,

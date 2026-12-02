@@ -13,9 +13,11 @@ on:
 permissions:
   contents: read
 
+# A new push cancels a pull request's older run, but every run on main
+# finishes, so a failure there is always seen.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   fmt:

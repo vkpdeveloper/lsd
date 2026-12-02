@@ -1,6 +1,6 @@
 [package]
 name = "lsd"
-version = "0.1.23"
+version = "0.1.24"
 edition = "2024"
 description = "ls + display: a Finder window in your terminal, with vim keys, a preview pane and Quick Look, that also lists files with real thumbnails"
 license = "MIT"

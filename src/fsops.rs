@@ -1150,7 +1150,7 @@ pub(crate) mod tests {
             for &(name, from) in items {
                 let info = format!(
                     "[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:00:00\n",
-                    percent_encode(from.as_os_str().as_bytes())
+                    percent_encode(from.as_os_str().as_encoded_bytes())
                 );
                 fs::write(trash.join(format!("info/{name}.trashinfo")), info).unwrap();
             }

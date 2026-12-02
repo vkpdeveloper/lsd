@@ -6,18 +6,19 @@ use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
-/// Bytes back into a name. On Unix any bytes are a name. On Windows they
-/// must be UTF-8, which `as_encoded_bytes` gives for every name made of whole
-/// characters, and anything else is replaced.
+/// Bytes back into a name. On Unix any bytes are a name. On Windows a name
+/// is UTF-16, which may hold half a character, so `as_encoded_bytes` writes
+/// it as UTF-8 that may also hold those halves (WTF-8). That comes back
+/// whole, and anything else is replaced.
 pub fn os_str(bytes: &[u8]) -> Cow<'_, OsStr> {
     #[cfg(unix)]
     {
         Cow::Borrowed(std::os::unix::ffi::OsStrExt::from_bytes(bytes))
     }
     #[cfg(windows)]
-    match String::from_utf8_lossy(bytes) {
-        Cow::Borrowed(text) => Cow::Borrowed(OsStr::new(text)),
-        Cow::Owned(text) => Cow::Owned(text.into()),
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(OsStr::new(text)),
+        Err(_) => Cow::Owned(wtf8(bytes)),
     }
 }
 
@@ -30,8 +31,38 @@ pub fn os_string(bytes: Vec<u8>) -> OsString {
     #[cfg(windows)]
     match String::from_utf8(bytes) {
         Ok(text) => text.into(),
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned().into(),
+        Err(err) => wtf8(err.as_bytes()),
     }
+}
+
+/// WTF-8 back into a name, with U+FFFD for what isn't WTF-8.
+#[cfg(windows)]
+fn wtf8(mut bytes: &[u8]) -> OsString {
+    use std::os::windows::ffi::OsStringExt;
+    let mut wide = Vec::with_capacity(bytes.len());
+    loop {
+        let err = match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                wide.extend(text.encode_utf16());
+                break;
+            }
+            Err(err) => err,
+        };
+        let (text, rest) = bytes.split_at(err.valid_up_to());
+        wide.extend(String::from_utf8_lossy(text).encode_utf16());
+        bytes = match *rest {
+            // Half a character, U+D800 to U+DFFF, which UTF-8 can't hold.
+            [0xED, b1 @ 0xA0..=0xBF, b2 @ 0x80..=0xBF, ..] => {
+                wide.push(0xD000 | (u16::from(b1 & 0x3F) << 6) | u16::from(b2 & 0x3F));
+                &rest[3..]
+            }
+            _ => {
+                wide.push(0xFFFD);
+                &rest[err.error_len().unwrap_or(rest.len())..]
+            }
+        };
+    }
+    OsString::from_wide(&wide)
 }
 
 /// A kind of file lsd keeps for the user.
@@ -209,4 +240,22 @@ pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     path.metadata()
         .is_ok_and(|md| runs(&path, &md))
         .then_some(path)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::OsStringExt;
+
+    #[test]
+    fn names_with_half_a_character_come_back_whole() {
+        let name = OsString::from_wide(&[0x61, 0xD800, 0x62, 0xDFFF]);
+        let bytes = name.as_encoded_bytes();
+        assert_eq!(&*super::os_str(bytes), name.as_os_str());
+        assert_eq!(super::os_string(bytes.to_vec()), name);
+        // What isn't WTF-8 is replaced, as it was before.
+        let bad = b"a\xFFb\xED\xA0";
+        let lossy = String::from_utf8_lossy(bad);
+        assert_eq!(&*super::os_str(bad), OsStr::new(&*lossy));
+    }
 }

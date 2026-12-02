@@ -7,6 +7,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE, LocalFree, SYSTEMTIME, WAIT_OBJECT_0};
@@ -397,15 +398,30 @@ pub fn query_console(
     Some(String::from_utf16_lossy(&reply))
 }
 
+/// Whether Ctrl-C or Ctrl-Break came since [`survive_ctrl_c`] was turned on.
+static CTRL_C: AtomicBool = AtomicBool::new(false);
+
 /// While on, Ctrl-C and Ctrl-Break end the program lsd ran in the console,
 /// not lsd. A handler that takes them, rather than ignoring them, which the
 /// program would inherit.
 pub fn survive_ctrl_c(on: bool) {
     unsafe extern "system" fn taken(event: u32) -> BOOL {
-        BOOL::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+        let ctrl_c = event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT;
+        if ctrl_c {
+            CTRL_C.store(true, Ordering::Relaxed);
+        }
+        BOOL::from(ctrl_c)
     }
-    // SAFETY: the handler only compares its argument.
+    CTRL_C.store(false, Ordering::Relaxed);
+    // SAFETY: the handler only compares its argument and sets a flag.
     unsafe { SetConsoleCtrlHandler(Some(taken), on.into()) };
+}
+
+/// Whether Ctrl-C or Ctrl-Break came while [`survive_ctrl_c`] was on.
+/// Windows PowerShell can end with 0 when Ctrl-C stops a script, so the exit
+/// code can't tell.
+pub fn ctrl_c_came() -> bool {
+    CTRL_C.load(Ordering::Relaxed)
 }
 
 /// Windows' version, like "10.0.26100". Asked of the kernel, which never

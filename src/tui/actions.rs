@@ -194,12 +194,12 @@ pub fn run_in_terminal(job: &Job) -> Result<(), String> {
     let mut failed = None;
     for mut cmd in job.action.commands(&job.dir, &job.items) {
         match cmd.status() {
-            Ok(status) if status.success() => {}
             // Ctrl-C stops them all, not just the one running.
             Ok(status) if interrupted(status) => {
                 wait_for_key();
                 return Err(format!("Stopped {name}"));
             }
+            Ok(status) if status.success() => {}
             Ok(status) => failed = Some(actions::ended(status)),
             Err(err) => {
                 failed = Some(fsops::describe(&err));
@@ -249,7 +249,8 @@ fn interrupted(status: std::process::ExitStatus) -> bool {
     }
     #[cfg(windows)]
     {
-        status.code() == Some(windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT)
+        crate::win::ctrl_c_came()
+            || status.code() == Some(windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT)
     }
 }
 

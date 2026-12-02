@@ -79,15 +79,18 @@ pub fn open(editor: &str, path: &Path, line: Option<u64>) -> Result<(), String> 
     if !installed(editor) {
         return Err(format!("Could not run {editor}"));
     }
-    let mut command = OsString::from(format!("/S /C \"{editor}"));
-    for arg in line_args(editor, path, line) {
-        command.push(" \"");
-        command.push(arg);
-        command.push("\"");
+    let mut cmd = Command::new("cmd");
+    let mut command = format!("/S /C \"{editor}");
+    // cmd fills in %NAMES% even inside quotes, so a path like
+    // `%USERNAME%.txt` reaches cmd in a variable: what a variable holds isn't
+    // filled in again.
+    for (i, arg) in line_args(editor, path, line).into_iter().enumerate() {
+        let var = format!("LSD_EDITOR_ARG{i}");
+        command.push_str(&format!(" \"%{var}%\""));
+        cmd.env(var, arg);
     }
-    command.push("\"");
-    Command::new("cmd")
-        .raw_arg(command)
+    command.push('"');
+    cmd.raw_arg(command)
         .status()
         .map_err(|err| err.to_string())?;
     Ok(())
@@ -231,12 +234,13 @@ mod tests {
         assert_eq!(program(r"C:\tools\code.CMD --wait"), "code");
     }
 
+    /// `%OS%` is always set on Windows, so cmd would put in its value.
     #[cfg(windows)]
     #[test]
     fn passes_paths_with_spaces_whole() {
         let dir = std::env::temp_dir().join(format!("lsd-editor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a 'b' c.txt");
+        let file = dir.join("a 'b' %OS% c.txt");
         let out = dir.join("out");
         // A stand-in editor that records the argument it got.
         let editor = dir.join("record.cmd");

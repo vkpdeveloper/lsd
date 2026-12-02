@@ -484,7 +484,11 @@ impl Out<'_> {
             }
         }
         self.parents(rel)?;
-        let target = PathBuf::from(crate::sys::os_str(target).into_owned());
+        let mut target = PathBuf::from(crate::sys::os_str(target).into_owned());
+        // Windows follows a link only through backslashes.
+        if cfg!(windows) {
+            target = target.components().collect();
+        }
         self.links.push((rel.to_path_buf(), target));
         Ok(())
     }
@@ -956,6 +960,7 @@ mod tests {
     #[test]
     fn every_format_unpacks_files_folders_links_and_modes() {
         let tmp = TempDir::new();
+        let links = tmp.links_work();
         for name in [
             "s.zip",
             "s.tar",
@@ -983,14 +988,18 @@ mod tests {
                 let mode = fs::metadata(&run).unwrap().permissions().mode();
                 assert_eq!(mode & 0o777, 0o755, "{name}: executable bits");
             }
-            assert_eq!(
-                fs::read_link(top.join("link")).unwrap(),
-                Path::new("run.sh")
-            );
-            assert_eq!(
-                fs::read(top.join("docs/up")).unwrap(),
-                b"#!/bin/sh\necho hi\n"
-            );
+            if links {
+                assert_eq!(
+                    fs::read_link(top.join("link")).unwrap(),
+                    Path::new("run.sh")
+                );
+                assert_eq!(
+                    fs::read(top.join("docs/up")).unwrap(),
+                    b"#!/bin/sh\necho hi\n"
+                );
+            } else {
+                assert!(!top.join("link").exists(), "{name}: skipped");
+            }
             if name != "s.zip" {
                 let mtime = fs::metadata(&run).unwrap().modified().unwrap();
                 assert_eq!(mtime, UNIX_EPOCH + Duration::from_secs(MTIME), "{name}");
@@ -1095,7 +1104,12 @@ mod tests {
                 &[Link("d", "."), File("d/evil", b"y", 0o644)],
             ),
         ];
+        let links = tmp.links_work();
         for (name, items) in cases {
+            // Without links, none is made to climb through.
+            if *name == "chain.tar" && !links {
+                continue;
+            }
             let archive = make(tmp.path(), name, items);
             let (_, result) = unpack_to(&archive, UNLIMITED);
             let err = result.expect_err(name);

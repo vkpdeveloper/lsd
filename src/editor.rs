@@ -71,10 +71,14 @@ pub fn open(editor: &str, path: &Path, line: Option<u64>) -> Result<(), String> 
 }
 
 /// On Windows the command goes through cmd. `/S` runs what is inside the
-/// outer quotes as it is, quotes and all.
+/// outer quotes as it is, quotes and all. cmd exits with 1 when it can't
+/// find the editor, as an editor may on purpose, so it is looked for first.
 #[cfg(windows)]
 pub fn open(editor: &str, path: &Path, line: Option<u64>) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    if !installed(editor) {
+        return Err(format!("Could not run {editor}"));
+    }
     let mut command = OsString::from(format!("/S /C \"{editor}"));
     for arg in line_args(editor, path, line) {
         command.push(" \"");
@@ -82,15 +86,37 @@ pub fn open(editor: &str, path: &Path, line: Option<u64>) -> Result<(), String> 
         command.push("\"");
     }
     command.push("\"");
-    let status = Command::new("cmd")
+    Command::new("cmd")
         .raw_arg(command)
         .status()
         .map_err(|err| err.to_string())?;
-    match status.code() {
-        // cmd's "is not recognized as a command".
-        Some(9009) => Err(format!("Could not run {editor}")),
-        _ => Ok(()),
+    Ok(())
+}
+
+/// Whether cmd would find the program `editor` starts with: a path to it, or
+/// a name on the PATH, with or without one of `PATHEXT`'s extensions.
+#[cfg(windows)]
+fn installed(editor: &str) -> bool {
+    let editor = editor.trim_start();
+    let word = match editor.strip_prefix('"') {
+        Some(rest) => rest.split('"').next(),
+        None => editor.split_whitespace().next(),
+    };
+    let word = Path::new(word.unwrap_or_default());
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let found = |base: PathBuf| {
+        (base.extension().is_some() && base.is_file())
+            || exts.split(';').filter(|e| !e.is_empty()).any(|ext| {
+                let mut name = base.clone().into_os_string();
+                name.push(ext);
+                Path::new(&name).is_file()
+            })
+    };
+    if word.parent().is_some_and(|dir| !dir.as_os_str().is_empty()) {
+        return found(word.to_path_buf());
     }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| found(dir.join(word)))
 }
 
 /// The arguments that open `path` at `line` in `editor`. Each editor family

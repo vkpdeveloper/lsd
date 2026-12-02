@@ -1092,6 +1092,19 @@ pub(crate) mod tests {
         pub fn path(&self) -> &Path {
             &self.0
         }
+
+        /// Whether symbolic links can be made here. Windows makes them only
+        /// in Developer Mode or for an admin, so there tests of links say
+        /// they skipped.
+        pub fn links_work(&self) -> bool {
+            let probe = self.0.join(".link-probe");
+            let made = crate::sys::symlink(Path::new("x"), &probe).is_ok();
+            let _ = fs::remove_file(&probe);
+            if !made {
+                eprintln!("skipped links: this account can't make them");
+            }
+            made
+        }
     }
 
     impl Drop for TempDir {

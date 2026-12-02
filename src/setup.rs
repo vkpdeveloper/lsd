@@ -64,10 +64,12 @@ fn run_script(script: &str, name: &str, exe: Option<&Path>) -> bool {
     }
 }
 
-/// Downloads with curl, or wget, like install.sh.
+/// Downloads with curl, or wget, like install.sh, and like it doesn't wait
+/// long on an address of GitHub's that never answers.
 fn fetch(url: &str) -> io::Result<Vec<u8>> {
     let curl = Command::new("curl")
-        .args(["--proto", "=https", "--tlsv1.2", "-fsSL", url])
+        .args(["--proto", "=https", "--tlsv1.2", "-fsSL"])
+        .args(["--connect-timeout", "10", url])
         .output();
     let out = match curl {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {

@@ -68,9 +68,12 @@ style() {
   RESET=$(printf '\033[0m')
 }
 
+# From some networks one of GitHub's addresses never answers, and curl waits
+# a minute or more on it before trying the next. --connect-timeout gives it
+# a few seconds instead.
 fetch() { # url → stdout
   if has curl; then
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 "$1"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --connect-timeout 10 "$1"
   elif has wget; then
     wget -q -O - "$1"
   else
@@ -357,7 +360,7 @@ install_binary() { # target
   target=$1
   url="$REPO/releases/latest/download/lsd-$target.tar.gz"
   if has curl; then
-    set -- curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -D "$TMP/headers" -o "$TMP/lsd.tar.gz" "$url"
+    set -- curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --connect-timeout 10 -D "$TMP/headers" -o "$TMP/lsd.tar.gz" "$url"
   else
     set -- wget -q -O "$TMP/lsd.tar.gz" "$url"
   fi

@@ -475,8 +475,17 @@ mod tests {
     fn folder(label: &str) -> Step {
         Step {
             label: label.into(),
-            action: Action::MakeFolder(PathBuf::from("/x").join(label)),
+            action: Action::MakeFolder(abs("/x").join(label)),
         }
+    }
+
+    /// `path` from the top of a disk: on Windows, of C:.
+    fn abs(path: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.into()
+        })
     }
 
     fn labels(file: &Path) -> Vec<String> {
@@ -587,12 +596,12 @@ mod tests {
 
     #[test]
     fn the_file_keeps_every_kind_of_step_and_skips_lines_it_cant_trust() {
-        let odd = PathBuf::from("/x/tab\there/new\nline %20/\u{e9}");
-        let pair = (odd.clone(), PathBuf::from("/y"));
+        let odd = abs("/x/tab\there/new\nline %20/\u{e9}");
+        let pair = (odd.clone(), abs("/y"));
         let stacks = Stacks {
             undo: vec![
                 step(Action::Move(vec![pair.clone(), pair.clone()])),
-                step(Action::Trash(vec![odd.clone(), PathBuf::from("/z")])),
+                step(Action::Trash(vec![odd.clone(), abs("/z")])),
                 step(Action::PutBack(vec![pair])),
                 step(Action::MakeFolder(odd.clone())),
             ],
@@ -628,7 +637,10 @@ mod tests {
         let original = dir.join("a.txt");
 
         let err = apply(Action::PutBack(vec![(trashed.clone(), original.clone())]));
-        assert_eq!(err.err().unwrap(), "“a.txt” is no longer in the Trash");
+        assert_eq!(
+            err.err().unwrap(),
+            format!("“a.txt” is no longer in the {}", crate::fsops::TRASH)
+        );
 
         fs::write(&trashed, "old").unwrap();
         fs::write(&original, "new").unwrap();

@@ -502,6 +502,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn maps_xdg_user_dirs_to_icon_names() {
         let home = Path::new("/home/ana");

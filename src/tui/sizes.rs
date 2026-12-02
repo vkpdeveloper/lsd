@@ -639,6 +639,9 @@ mod tests {
         }
         fs::create_dir(&b).unwrap();
         fs::write(a.join("one"), vec![0; 7]).unwrap();
+        // Counted once. Windows can't tell without opening each file, so
+        // there it would count twice.
+        #[cfg(unix)]
         fs::hard_link(a.join("one"), a.join("d3/inner/two")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut sizes = Sizes::new(&tx);

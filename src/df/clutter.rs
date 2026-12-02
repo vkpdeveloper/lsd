@@ -2616,7 +2616,9 @@ impl Item {
     }
 }
 
-#[cfg(test)]
+// Storage is only on macOS and Linux (see `df::AVAILABLE`), so its rules
+// are only tested there.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

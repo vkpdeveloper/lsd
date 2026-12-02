@@ -409,7 +409,8 @@ mod tests {
         assert_eq!(offered(&app), ["Shout"]);
 
         press(&mut app, KeyCode::Enter);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // PowerShell can take many seconds to start on a busy machine.
+        let deadline = Instant::now() + Duration::from_secs(60);
         let done = loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left).expect("the action never finished") {

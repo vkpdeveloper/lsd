@@ -826,8 +826,14 @@ mod tests {
         ] {
             assert_ne!(other, k);
         }
-        // Stable across runs and toolchains: this name is on disk in users' caches.
-        assert_eq!(k.file_name().unwrap(), "f6205b4c3dcfdcc3.png");
+        // Stable across runs and toolchains: this name is on disk in users'
+        // caches. Windows joins the path with a backslash, so its differs.
+        let name = if cfg!(windows) {
+            "f1346df8650a685d.png"
+        } else {
+            "f6205b4c3dcfdcc3.png"
+        };
+        assert_eq!(k.file_name().unwrap(), name);
     }
 
     #[cfg(target_os = "macos")]

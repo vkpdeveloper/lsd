@@ -1124,7 +1124,13 @@ mod tests {
         let (mut app, _rx) = browse_in(dir);
         app.trash = Some(dir.to_path_buf());
         let hints = |app: &App| keys_of(&suggest(app, None, ALL).1);
-        assert_eq!(hints(&app)[..2], ["b Put Back", "E Empty Trash"]);
+        assert_eq!(
+            hints(&app)[..2],
+            [
+                "b Put Back".into(),
+                format!("E Empty {}", crate::fsops::TRASH)
+            ]
+        );
         app.marks.insert(dir.join("a"));
         assert_eq!(
             hints(&app),

@@ -272,12 +272,24 @@ mod tests {
     #[test]
     fn links_point_at_absolute_paths() {
         let cwd = std::env::current_dir().unwrap();
-        let url = file_url(Path::new("./my notes.txt"));
-        assert!(
-            url.ends_with(&format!("{}/my%20notes.txt", cwd.display())),
-            "{url}"
+        assert_eq!(
+            file_url(Path::new("./my notes.txt")),
+            format!("{}/my%20notes.txt", file_url(&cwd))
         );
         assert!(file_url(Path::new("/tmp/x")).ends_with("/tmp/x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_links_start_at_the_drive_or_the_share() {
+        assert_eq!(
+            file_url(Path::new(r"C:\Users\me\my notes.txt")),
+            "file:///C:/Users/me/my%20notes.txt"
+        );
+        assert_eq!(
+            file_url(Path::new(r"\\nas\photos\a b.jpg")),
+            "file://nas/photos/a%20b.jpg"
+        );
     }
 
     #[test]

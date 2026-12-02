@@ -486,9 +486,14 @@ mod tests {
 
     #[test]
     fn file_urls_escape_what_would_change_the_path() {
+        let (path, url) = if cfg!(windows) {
+            (r"C:\Users\me\My Site\#1 ünï?.html", "file:///C:/Users/me/")
+        } else {
+            ("/home/me/My Site/#1 ünï?.html", "file:///home/me/")
+        };
         assert_eq!(
-            chromium::file_url(Path::new("/home/me/My Site/#1 ünï?.html")),
-            "file:///home/me/My%20Site/%231%20%C3%BCn%C3%AF%3F.html"
+            chromium::file_url(Path::new(path)),
+            format!("{url}My%20Site/%231%20%C3%BCn%C3%AF%3F.html")
         );
     }
 

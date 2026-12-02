@@ -1750,7 +1750,10 @@ mod tests {
         let mut app = app(ABC);
         app.trash = Some(trash.clone());
         press(&mut app, "E");
-        assert_eq!(app.status.as_ref().unwrap().text, "The Trash is empty");
+        assert_eq!(
+            app.status.as_ref().unwrap().text,
+            format!("The {} is empty", crate::fsops::TRASH)
+        );
 
         for name in ["x", "y", ".DS_Store"] {
             std::fs::write(trash.join(name), name).unwrap();

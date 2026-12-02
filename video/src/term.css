@@ -1,0 +1,167 @@
+/* The terminal, as the website draws it (web/src/app/globals.css). Two
+   numbers color it: --hue and --trip, set on .lsdv for each frame. */
+@font-face {
+  font-family: "OpenMono";
+  src: url("../public/fonts/OpenMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: "OpenMono";
+  src: url("../public/fonts/OpenMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+}
+@font-face {
+  font-family: "OpenMono";
+  src: url("../public/fonts/OpenMono-Black.woff2") format("woff2");
+  font-weight: 900;
+}
+
+.lsdv {
+  --sat: calc(min(1, var(--trip) * 5) * 95%);
+  --accent: hsl(var(--hue) var(--sat) 68%);
+  --hot: hsl(calc(var(--hue) + 100) var(--sat) 68%);
+  --color-bg: #0b0a10;
+  --color-fg: #ece8f4;
+  --color-muted: #a59fb6;
+  --color-line: #2b2838;
+  color: var(--color-fg);
+  font-family: "OpenMono", ui-monospace, monospace;
+}
+.lsdv *,
+.lsdv *::before {
+  box-sizing: border-box;
+}
+
+.term-frame {
+  --t-bg: color-mix(in srgb, #130b26 calc(min(1, var(--trip) * 5) * 100%), #0f0f11);
+  --t-fg: #f4edff;
+  --accent: var(--hot);
+  --t-green: #5dfa8f;
+  --t-red: #ff5c72;
+  --t-yellow: #ffd84a;
+  --dim: color-mix(in srgb, var(--t-fg) 55%, var(--t-bg));
+  --faint: color-mix(in srgb, var(--t-fg) 30%, var(--t-bg));
+  --chrome: color-mix(in srgb, var(--accent) 4.8%, color-mix(in srgb, var(--t-fg) 8%, var(--t-bg)));
+  --soft: color-mix(in srgb, var(--accent) 9.6%, color-mix(in srgb, var(--t-fg) 16%, var(--t-bg)));
+  --stripe: color-mix(in srgb, var(--t-fg) 2.5%, var(--t-bg));
+  --sel: color-mix(in srgb, var(--accent) 36%, var(--t-bg));
+  position: relative;
+  padding: 0 6px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--color-line));
+  border-radius: 12px;
+  background: var(--t-bg);
+  box-shadow:
+    0 40px 80px -50px hsl(var(--hue) var(--sat) 60% / calc(0.3 + var(--trip) * 0.5)),
+    0 0 100px -40px hsl(calc(var(--hue) + 100) var(--sat) 60% / calc(var(--trip) * 0.7));
+}
+.term-ring {
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--hot);
+  border-radius: 14px;
+  opacity: 0;
+}
+.term-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.term-dots {
+  position: absolute;
+  left: 6px;
+  display: flex;
+  gap: 6px;
+}
+.term-dots i {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--faint);
+  border-radius: 50%;
+}
+.term {
+  position: relative;
+  overflow: hidden;
+  color: var(--t-fg);
+  font-size: calc(var(--cw) / 0.6);
+  line-height: var(--lh);
+}
+.term-screen {
+  position: relative;
+}
+.term .rows {
+  position: relative;
+  z-index: 1;
+}
+.term .row {
+  height: var(--lh);
+  overflow: hidden;
+  white-space: pre;
+}
+.term .row span {
+  display: inline-block;
+  height: var(--lh);
+  vertical-align: top;
+}
+.term .g {
+  width: var(--cw);
+  overflow: hidden;
+  text-align: center;
+}
+.term .row .box {
+  transform: scaleY(1.1);
+}
+.term .row .wide,
+.term .row .dots {
+  display: inline-flex;
+  justify-content: center;
+  overflow: visible;
+  font-size: 62%;
+}
+.term .row .dots {
+  font-size: 56%;
+  line-height: calc(var(--lh) + 0.585em);
+}
+.term .pic {
+  position: absolute;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+.term .bold {
+  font-weight: 700;
+}
+.f-dim { color: var(--dim); }
+.f-faint { color: var(--faint); }
+.f-accent { color: var(--accent); }
+.f-green { color: var(--t-green); }
+.f-red { color: var(--t-red); }
+.f-yellow { color: var(--t-yellow); }
+.f-kw { color: #b98cff; }
+.f-str { color: var(--t-green); }
+.f-num { color: var(--t-yellow); }
+.f-type { color: #4de8ff; }
+.f-p0 { color: #8f5bff; }
+.f-p1 { color: #ff3d9a; }
+.f-p2 { color: #ff8a1f; }
+.f-p3 { color: #ffe14a; }
+.f-p4 { color: #7dff6a; }
+.f-p5 { color: #35e0ff; }
+.f-p6 { color: #5b7cfa; }
+.f-p7 { color: #ff6f59; }
+.f-p8 { color: #9a94ab; }
+.b-base { background-color: var(--t-bg); }
+.b-chrome { background-color: var(--chrome); }
+.b-soft { background-color: var(--soft); }
+.b-stripe { background-color: var(--stripe); }
+.b-sel { background-color: var(--sel); }
+.b-chip { background-color: color-mix(in srgb, var(--accent) 18%, var(--t-bg)); }
+.b-add { background-color: color-mix(in srgb, var(--t-green) 20%, var(--t-bg)); }
+.b-del { background-color: color-mix(in srgb, var(--t-red) 20%, var(--t-bg)); }
+.term .rev {
+  background-color: var(--t-fg);
+  color: var(--t-bg);
+}

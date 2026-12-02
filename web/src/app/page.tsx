@@ -210,7 +210,9 @@ export default function Home() {
         </section>
       </main>
 
-      <footer className={`${wrap} flex flex-wrap gap-x-6 gap-y-2 border-t border-line py-6 text-sm text-muted`}>
+      <footer
+        className={`${wrap} flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-line py-6 text-sm text-muted`}
+      >
         <Out className="link" href={REPO} event="github_clicked" place="footer">
           GitHub
         </Out>
@@ -227,6 +229,11 @@ export default function Home() {
           </a>
         </span>
         <span>Visits are counted, with no names and no cookies</span>
+        <a className="sm:ml-auto" href="https://maczone.app/apps/lsd?ref=badge" target="_blank">
+          {/* MacZone's badge, loaded from MacZone as they give it out. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="https://maczone.app/badge.svg?theme=dark" alt="Featured on MacZone" width={200} height={54} />
+        </a>
       </footer>
     </div>
   );

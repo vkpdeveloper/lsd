@@ -65,7 +65,7 @@
         $stored = (Get-Item -LiteralPath $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
         $entries = @($stored -split ';' | Where-Object { $_ })
         $kept = @($entries | Where-Object {
-                [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ne $default
+                [Environment]::ExpandEnvironmentVariables($_).Replace('/', '\').TrimEnd('\') -ne $default
             })
         if ($kept.Count -lt $entries.Count) {
             Set-ItemProperty -LiteralPath $key -Name Path -Type ExpandString -Value ($kept -join ';')

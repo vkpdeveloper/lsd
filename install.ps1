@@ -45,6 +45,8 @@
     }
 
     $dir = if ($env:LSD_INSTALL_DIR) { $env:LSD_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\lsd' }
+    # A full path with backslashes, as it goes on the PATH.
+    $dir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)).TrimEnd('\')
     $url = "$repo/releases/latest/download/lsd-$target.zip"
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "lsd-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -68,15 +70,23 @@
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $exe = Join-Path $dir 'lsd.exe'
         # A running lsd.exe can't be replaced, but it can be renamed, so the
-        # old one steps aside. Old ones still running stay until next time.
+        # old one steps aside, and comes back if the new one can't go in.
+        # Old ones still running stay until next time.
+        $aside = $null
+        if (Test-Path -LiteralPath $exe) {
+            $aside = "$exe.$([guid]::NewGuid().ToString('N')).old"
+            Move-Item -LiteralPath $exe -Destination $aside
+        }
+        try {
+            Move-Item -LiteralPath (Join-Path $tmp 'lsd.exe') -Destination $exe
+        } catch {
+            if ($aside) {
+                Move-Item -LiteralPath $aside -Destination $exe -ErrorAction SilentlyContinue
+            }
+            throw
+        }
         Get-ChildItem -LiteralPath $dir -Filter 'lsd.exe.*.old' |
             Remove-Item -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $exe) {
-            Move-Item -LiteralPath $exe -Destination "$exe.$([guid]::NewGuid().ToString('N')).old"
-            Get-ChildItem -LiteralPath $dir -Filter 'lsd.exe.*.old' |
-                Remove-Item -Force -ErrorAction SilentlyContinue
-        }
-        Move-Item -LiteralPath (Join-Path $tmp 'lsd.exe') -Destination $exe
         Write-Host "  $ok Installed $(& $exe --version) to $exe"
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -87,8 +97,8 @@
     $key = 'HKCU:\Environment'
     $stored = (Get-Item -LiteralPath $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $entries = @($stored -split ';' | Where-Object { $_ })
-    $expanded = $entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') }
-    if ($expanded -notcontains $dir.TrimEnd('\')) {
+    $expanded = $entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).Replace('/', '\').TrimEnd('\') }
+    if ($expanded -notcontains $dir) {
         Set-ItemProperty -LiteralPath $key -Name Path -Type ExpandString -Value (($entries + $dir) -join ';')
         # Setting a variable through .NET tells Windows the environment
         # changed, so new terminals see the new PATH.

@@ -349,13 +349,18 @@ pub fn scan(dir: &Path, config: &HashMap<String, Settings>) -> Found {
     found
 }
 
-/// The start of a file, where a header would be.
+/// The start of a file, where a header would be. On Windows, without the
+/// byte order mark that editors there may write first.
 fn head(path: &Path) -> String {
     let mut bytes = Vec::new();
     if let Ok(file) = fs::File::open(path) {
         let _ = file.take(4096).read_to_end(&mut bytes);
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if cfg!(windows) && text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    text
 }
 
 // Running in the background
@@ -732,7 +737,8 @@ mod tests {
     }
 
     /// PowerShell scripts, batch files and shell scripts, which Windows
-    /// can't run, as lsd finds and runs them there.
+    /// can't run, as lsd finds and runs them there. The PowerShell one starts
+    /// with a byte order mark, as Windows editors may write.
     #[cfg(windows)]
     #[test]
     fn windows_runs_its_own_kinds_of_script() {
@@ -740,7 +746,7 @@ mod tests {
         script(
             dir.path(),
             "to-png.ps1",
-            "# name: Convert to PNG\n# run: background\nWrite-Output \"got $($args.Count)\"\n",
+            "\u{feff}# name: Convert to PNG\n# run: background\nWrite-Output \"got $($args.Count)\"\n",
         );
         script(
             dir.path(),

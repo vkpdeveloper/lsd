@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-lsd is a file manager for the terminal, on macOS and Linux. It opens a Finder
-window in your terminal: a full browser with vim keys, a preview pane, Quick
+lsd is a file manager for the terminal, on macOS, Linux and Windows. It opens
+a Finder window in your terminal: a full browser with vim keys, a preview pane, Quick
 Look and file operations. It also prints files with real thumbnails, like
 `ls`. The name is `ls` + display. lsd is written in Rust, free, and MIT
 licensed.
@@ -949,8 +949,8 @@ Only the release builds send anything. lsd built from source doesn't.
 
 ### What is lsd?
 
-lsd is a free, open source file manager that runs in a terminal on macOS and
-Linux. It shows files the way Finder does, with thumbnails, a sidebar, tabs,
+lsd is a free, open source file manager that runs in a terminal on macOS,
+Linux and Windows. It shows files the way Finder does, with thumbnails, a sidebar, tabs,
 a preview pane and Quick Look, and you drive it with vim keys or the mouse.
 With a flag such as `-l`, or in a pipe, it prints a listing and exits, like
 `ls`.
@@ -966,9 +966,9 @@ LSDeluxe alone.
 
 ### Which terminals show pictures?
 
-Ghostty, kitty, Rex, WezTerm and iTerm2 show real pictures. Other terminals,
-such as Alacritty and Terminal.app, show colored half blocks instead. See
-[Terminals](#terminals).
+Ghostty, kitty, Rex, WezTerm, iTerm2 and Windows Terminal 1.22 or later show
+real pictures. Other terminals, such as Alacritty and Terminal.app, show
+colored half blocks instead. See [Terminals](#terminals).
 
 ### Can I try it without installing it?
 

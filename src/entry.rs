@@ -125,7 +125,8 @@ pub fn read_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
         }
         let Ok(lmeta) = item.metadata() else { continue };
         let entry = Entry::from_metadata(name, item.path(), &lmeta);
-        if show_hidden || !entry.hidden_attr {
+        // Checked again: in the Recycle Bin the name is only known now.
+        if show_hidden || !entry.is_hidden() {
             entries.push(entry);
         }
     }

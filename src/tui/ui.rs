@@ -560,13 +560,15 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 _ => "They can't be put back.",
             };
             // The question, a warning, and a short question for when the
-            // keys wouldn't fit after the others.
+            // keys wouldn't fit after the others. The short ones fit beside
+            // the keys in 44 columns. Windows' follow Explorer's "Empty
+            // Recycle Bin".
             let (ask, warn, short, yes) = match confirm {
                 Confirm::Trash(paths) => (
                     format!("Move {} to the {}?", describe_items(paths), fsops::TRASH),
                     "",
                     if cfg!(windows) {
-                        "Move to the Recycle Bin?"
+                        "Move to Recycle Bin?"
                     } else {
                         "Move to the Trash?"
                     },
@@ -589,7 +591,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                         ),
                         gone(items),
                         if cfg!(windows) {
-                            "Empty the Recycle Bin?"
+                            "Empty Recycle Bin?"
                         } else {
                             "Empty the Trash?"
                         },

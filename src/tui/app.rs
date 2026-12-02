@@ -126,6 +126,8 @@ pub enum Mode {
     Extract(extract::Prompt),
     /// How to compress the selection (`B`).
     Compress(compress::Prompt),
+    /// Feedback, from `:fix`.
+    Feedback(super::feedback::Prompt),
     /// Finding files or text anywhere in the project, over the browser.
     Find,
     /// The settings screen (`g,`).

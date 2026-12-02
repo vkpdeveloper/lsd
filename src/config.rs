@@ -294,6 +294,8 @@ pub struct Prefs {
     pub sidebar: bool,
     pub mouse: bool,
     pub icons: Icons,
+    /// Anonymous usage counts, see `crate::usage`.
+    pub usage: bool,
 }
 
 impl Default for Prefs {
@@ -309,6 +311,7 @@ impl Default for Prefs {
             sidebar: true,
             mouse: true,
             icons: Icons::Emoji,
+            usage: true,
         }
     }
 }
@@ -326,6 +329,7 @@ pub enum Opt {
     Sidebar,
     Mouse,
     Icons,
+    Usage,
 }
 
 const OFF_ON: &[(&str, &str)] = &[("false", "Off"), ("true", "On")];
@@ -333,7 +337,7 @@ const SORTS: [SortKey; 4] = [SortKey::Name, SortKey::Kind, SortKey::Date, SortKe
 const ICONS: [Icons; 3] = [Icons::Emoji, Icons::Nerd, Icons::None];
 
 impl Opt {
-    pub const ALL: [Opt; 10] = [
+    pub const ALL: [Opt; 11] = [
         Opt::View,
         Opt::Hidden,
         Opt::Sort,
@@ -344,6 +348,7 @@ impl Opt {
         Opt::Sidebar,
         Opt::Mouse,
         Opt::Icons,
+        Opt::Usage,
     ];
 
     /// Its name in the file.
@@ -359,6 +364,7 @@ impl Opt {
             Opt::Sidebar => "sidebar",
             Opt::Mouse => "mouse",
             Opt::Icons => "icons",
+            Opt::Usage => "usage-stats",
         }
     }
 
@@ -374,6 +380,7 @@ impl Opt {
             Opt::Sidebar => "Sidebar",
             Opt::Mouse => "Mouse",
             Opt::Icons => "Text icons",
+            Opt::Usage => "Usage stats",
         }
     }
 
@@ -431,6 +438,7 @@ impl Prefs {
             Opt::Preview => self.preview.into(),
             Opt::Sidebar => self.sidebar.into(),
             Opt::Mouse => self.mouse.into(),
+            Opt::Usage => self.usage.into(),
         }
     }
 
@@ -448,6 +456,7 @@ impl Prefs {
             Opt::Preview => self.preview = i == 1,
             Opt::Sidebar => self.sidebar = i == 1,
             Opt::Mouse => self.mouse = i == 1,
+            Opt::Usage => self.usage = i == 1,
         }
     }
 

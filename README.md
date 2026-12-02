@@ -186,6 +186,7 @@ can be changed in [Settings](#settings).
 | `O` | Show in Finder |
 | `:cd path`, `:12` | Go to a folder, to item 12 |
 | `g,` `:settings` | Settings. See [Settings](#settings) |
+| `:fix` | Tell us what to fix. See [Feedback](#feedback-and-usage-stats) |
 | `t` | New tab on this folder |
 | `gt` `gT` | Next, previous tab. `3gt` goes to the third |
 | `q` `:q` | Close the tab, or quit on the last one |
@@ -244,6 +245,7 @@ n = "unbind"
 | `sidebar` | `true` `false` | `true` |
 | `mouse` | `true` `false` | `true` |
 | `icons` | `emoji` `nerd` `none` | `emoji` |
+| `usage-stats` | `true` `false` | `true`, see [Feedback](#feedback-and-usage-stats) |
 
 Hidden files, the sort and the icons apply to printing too. Flags such as
 `-a`, `-t` and `-r`, and `LSD_ICONS`, win over the file. Keys such as `.`
@@ -853,6 +855,32 @@ the pane's `#{pane_path}`.
 
 `LSD_IMAGES=kitty|iterm|text` picks the picture protocol yourself, and
 `LSD_ICONS=nerd|none` (or `--icons`) picks the text icons.
+
+## Feedback and usage stats
+
+`:fix` opens a box to say what's wrong or missing (`:fix previews are
+blank` fills it in). `Enter` sends it. If it can't go, the box stays open
+with what you wrote, so you can try again.
+
+The browser also counts its users, once a day. Neither says who you are.
+This is all that's sent:
+
+| | Sent |
+| --- | --- |
+| Both | lsd's version, macOS or Linux and its version, the processor |
+| The daily count | A random id, made on your computer and kept in `~/.local/state/lsd/usage`, so each user counts once |
+| Feedback | What you typed and the terminal's name, under a new random id each time, so it can't be tied to the count |
+
+Never your name, files, folders, servers or settings. lsd asks PostHog,
+where it goes, not to work out a location from your IP address, and the
+project is set to drop the address.
+
+Nothing is counted the first time lsd opens. It says it counts, and
+counts from the next time. To stop it, turn off Usage stats in settings
+(`g,`), set `usage-stats = false`, or set `DO_NOT_TRACK=1`. Feedback still
+goes when you send it.
+
+Only the release builds send anything. lsd built from source doesn't.
 
 ## Credits
 

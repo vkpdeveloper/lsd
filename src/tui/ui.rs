@@ -13,6 +13,7 @@ use ratatui::widgets::{Clear, Widget};
 use super::app::{App, Confirm, Hit, Mode, Rename, View, describe_items};
 use super::compress;
 use super::extract;
+use super::feedback;
 use super::find;
 use super::fixes;
 use super::git;
@@ -148,6 +149,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     menu::draw(buf, area, app, cx.th);
     extract::draw(buf, area, app, cx.th);
     compress::draw(buf, area, app, cx.th);
+    feedback::draw(buf, area, app, cx.th);
     send::draw(buf, area, app, cx.th);
     jump::draw(buf, area, app, cx.th);
     tags::draw(buf, area, app, cx.th);
@@ -605,6 +607,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         Mode::Extract(_) => extract::hints(buf, x, y, w, app, th),
         Mode::Send(_) => send::hints(buf, x, y, w, app, th),
         Mode::Compress(_) => compress::hints(buf, x, y, w, app, th),
+        Mode::Feedback(_) => feedback::hints(buf, x, y, w, app, th),
         Mode::Filter => hints::filter(buf, area, app, th),
         Mode::Find => keys(buf, x, y, w, &find::hints(&app.finder), th),
         Mode::Tags(_) => keys(buf, x, y, w, &tags::HINTS, th),

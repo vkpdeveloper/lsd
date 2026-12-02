@@ -246,6 +246,8 @@ fn apply(app: &mut App, opt: Opt) {
         Opt::Sidebar => app.sidebar = p.sidebar,
         Opt::Mouse => app.mouse = p.mouse,
         Opt::Icons => app.icons = p.icons,
+        // Read when lsd starts.
+        Opt::Usage => {}
     }
 }
 

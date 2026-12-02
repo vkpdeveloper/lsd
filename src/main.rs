@@ -29,6 +29,7 @@ mod tags;
 mod term;
 mod thumb;
 mod tui;
+mod usage;
 mod view;
 mod zoxide;
 

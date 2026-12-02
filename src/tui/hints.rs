@@ -107,6 +107,8 @@ fn examples(map: &Keymap, action: Action) -> Vec<Pair> {
             if let Some(colon) = first(Action::CommandLine) {
                 let cd = [Key::char('c'), Key::char('d')];
                 out.push((join(&[colon, &cd]), "Go to a folder".into()));
+                let fix = [Key::char('f'), Key::char('i'), Key::char('x')];
+                out.push((join(&[colon, &fix]), "Tell us what to fix".into()));
             }
         }
         _ => {}

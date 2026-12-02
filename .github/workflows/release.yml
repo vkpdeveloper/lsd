@@ -61,7 +61,13 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      # The PostHog project lsd sends usage counts and feedback to, from the
+      # repository's secrets so it isn't in the code. Without them, the build
+      # sends nothing.
       - run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          LSD_POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          LSD_POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
 
       - name: Run it
         if: matrix.target != 'x86_64-apple-darwin'

@@ -9,6 +9,7 @@ mod app;
 mod compress;
 mod db;
 mod extract;
+mod feedback;
 mod find;
 mod fixes;
 mod git;
@@ -102,6 +103,10 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     let mut app = App::new(dir, select, opts.sort, opts.show_hidden, tx.clone());
     app.icons = opts.icons;
     settings::configure(&mut app, opts.config);
+    // The first time, after anything the config has to say.
+    if crate::usage::opened(app.prefs.usage, app.status.is_none()) {
+        app.say("lsd counts users anonymously (off in g,)");
+    }
     app.fixes = fixes::Fixes::start(term.tmux_hint);
     if opts.storage {
         app.show_storage();
@@ -531,6 +536,10 @@ impl Tui {
             }
             Msg::Opened(remote, local, default_app) => {
                 self.app.on_opened(remote, local, default_app);
+                true
+            }
+            Msg::Sent(result) => {
+                feedback::sent(&mut self.app, result);
                 true
             }
             Msg::Thumb(..)

@@ -59,6 +59,8 @@ pub enum Msg {
     /// A remote file's local copy, to open: the remote path, the copy, and
     /// whether it opens in the default app.
     Opened(PathBuf, PathBuf, bool),
+    /// Whether the feedback from `:fix` went.
+    Sent(Result<(), String>),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.

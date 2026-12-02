@@ -14,6 +14,7 @@ use super::actions;
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::compress;
 use super::extract;
+use super::feedback;
 use super::find::{self, Kind, Scope};
 use super::fixes;
 use super::git;
@@ -264,6 +265,7 @@ fn key(app: &mut App, k: KeyEvent) {
         Mode::Menu(_) => menu::key(app, k),
         Mode::Extract(_) => extract::key(app, k),
         Mode::Compress(_) => compress::key(app, k),
+        Mode::Feedback(_) => feedback::key(app, k),
         Mode::Send(_) => send::key(app, k),
         Mode::Find => find::key(app, k),
         Mode::Settings(_) => settings::key(app, k),
@@ -839,6 +841,7 @@ fn ex(app: &mut App, line: &str) {
         "h" | "help" => app.mode = Mode::Help,
         "set" | "settings" => settings::open(app),
         "df" | "disk" | "storage" => app.show_storage(),
+        "fix" | "feedback" => feedback::open(app, arg),
         _ => app.fail(format!("Unknown command: {line}")),
     }
 }
@@ -1093,6 +1096,8 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                     app.mode = Mode::Normal;
                     return true;
                 }
+                // A stray click mustn't lose what was typed.
+                Mode::Feedback(_) => return false,
                 // A click outside the picker closes it.
                 Mode::Send(_) if !matches!(hit, Some(Hit::Send(_))) => {
                     app.mode = Mode::Normal;
@@ -1147,7 +1152,11 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
             // Nothing behind a prompt or a menu moves.
             if matches!(
                 app.mode,
-                Mode::Confirm(_) | Mode::Rename(_) | Mode::Extract(_) | Mode::Compress(_)
+                Mode::Confirm(_)
+                    | Mode::Rename(_)
+                    | Mode::Extract(_)
+                    | Mode::Compress(_)
+                    | Mode::Feedback(_)
             ) {
                 return false;
             }

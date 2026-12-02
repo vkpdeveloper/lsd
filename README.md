@@ -916,8 +916,8 @@ What differs from macOS and Linux:
 - Storage isn't on Windows yet.
 - Text you paste arrives as typed keys, since Windows' console doesn't mark
   pastes. In the SQL editor, paste in insert mode.
-- Links need Developer Mode or an admin, so archives unpack without them
-  otherwise.
+- Making symbolic links needs Developer Mode or an admin. Without either,
+  archives unpack without their links.
 
 ## Feedback and usage stats
 

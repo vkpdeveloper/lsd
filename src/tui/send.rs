@@ -1,19 +1,20 @@
 //! Copy to… (`T`): sends the picked items to a folder on this computer or on
-//! a server in `~/.ssh/config`, chosen by browsing rather than typing. It
+//! a server in `~/.ssh/config`, chosen by browsing or by typing its path. It
 //! runs as a task, so the bottom line shows its speed and time left.
 
 use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
-use super::app::{App, Hit, Mode, describe_items};
+use super::app::{App, Hit, Mode, describe_items, normalize};
 use super::extract::tilde;
+use super::input::word_start;
 use super::theme::Theme;
-use super::ui::{fill, glyph, keys_at, text};
+use super::ui::{edit_line, fill, glyph, keys_at, text};
 use super::work::Msg;
 use super::{hints, tasks};
 use crate::entry::Entry;
@@ -30,6 +31,12 @@ pub struct Picker {
     /// The first folder row shown.
     top: usize,
     error: Option<String>,
+    /// A path being typed, after `/` or `~`. The list shows the folders it
+    /// may go on to.
+    typed: Option<String>,
+    /// The folder of a typed path that couldn't be listed, and why, so it
+    /// isn't asked for again until the path changes.
+    missing: Option<(PathBuf, String)>,
 }
 
 /// Where a click in the picker lands.
@@ -80,6 +87,8 @@ pub fn open(app: &mut App) {
         sel: 0,
         top: 0,
         error: None,
+        typed: None,
+        missing: None,
     });
 }
 
@@ -97,19 +106,19 @@ fn show(p: &mut Picker, dir: PathBuf) {
     p.error = None;
 }
 
-/// Switches to a machine, at its login folder.
-fn switch(app: &mut App, machine: usize) {
+/// Switches to a machine, at `under` in its login folder.
+fn switch(app: &mut App, machine: usize, under: PathBuf) {
     let host = host(&app.servers, machine).map(str::to_string);
     let Some(p) = picker(app) else { return };
     p.machine = machine;
     let Some(host) = host else {
-        return show(p, local_home());
+        return show(p, normalize(&local_home().join(under)));
     };
     p.dir = None;
     p.error = None;
     let tx = app.tx.clone();
     std::thread::spawn(move || {
-        let home = remote::home(&host);
+        let home = remote::home(&host).map(|home| normalize(&home.join(under)));
         let _ = tx.send(Msg::Connected(host, home, true));
     });
 }
@@ -144,20 +153,57 @@ pub fn showing(app: &App, dir: &Path) -> bool {
     matches!(&app.mode, Mode::Send(p) if p.dir.as_deref() == Some(dir))
 }
 
-/// A folder the picker shows could not be listed.
+/// A folder the picker shows, or one a typed path is in, could not be
+/// listed.
 pub fn on_error(app: &mut App, dir: &Path, error: String) {
-    if let Some(p) = picker(app)
-        && p.dir.as_deref() == Some(dir)
-    {
+    let Some(p) = picker(app) else { return };
+    if p.typed.is_some() {
+        p.missing = Some((dir.to_path_buf(), error.clone()));
+    }
+    if p.dir.as_deref() == Some(dir) {
         p.error = Some(error);
     }
 }
 
-/// The folders in the folder shown, or None while it loads.
-fn folders(app: &mut App) -> Option<Vec<Entry>> {
-    let dir = picker(app)?.dir.clone()?;
-    let hidden = app.hidden;
-    let list = app.dir(&dir)?;
+/// A typed path as the folder it's in and the start of a name: `~/Dow` is
+/// `~/` and `Dow`.
+fn split_typed(text: &str) -> (&str, &str) {
+    if text == "~" {
+        return ("~/", "");
+    }
+    match text.rfind('/') {
+        Some(at) => text.split_at(at + 1),
+        None => ("", text),
+    }
+}
+
+/// The folder a typed path names on the machine shown. `~` is the login
+/// folder, and a relative path starts at the folder shown. None while
+/// either isn't known.
+fn resolve(servers: &[Place], p: &Picker, text: &str) -> Option<PathBuf> {
+    let host = host(servers, p.machine);
+    let home = || match host {
+        None => Some(local_home()),
+        Some(host) => remote::known_home(host),
+    };
+    let path = if text == "~" {
+        home()?
+    } else if let Some(rest) = text.strip_prefix("~/") {
+        home()?.join(rest)
+    } else if text.starts_with('/') {
+        match host {
+            None => PathBuf::from(text),
+            Some(host) => remote::join(host, Path::new(text)),
+        }
+    } else {
+        p.dir.as_ref()?.join(text)
+    };
+    Some(normalize(&path))
+}
+
+/// The folders in `dir`, or None while it loads.
+fn folders_in(app: &mut App, dir: &Path, hidden: bool) -> Option<Vec<Entry>> {
+    let list = app.dir(dir)?;
     Some(
         list.entries
             .iter()
@@ -166,6 +212,37 @@ fn folders(app: &mut App) -> Option<Vec<Entry>> {
             .cloned()
             .collect(),
     )
+}
+
+/// The folders listed: those in the folder shown, or while typing, those
+/// the typed path may go on to, a folder of exactly that name first. None
+/// while they load.
+fn folders(app: &mut App) -> Option<Vec<Entry>> {
+    let Mode::Send(p) = &app.mode else {
+        return None;
+    };
+    let Some(text) = p.typed.clone() else {
+        // A folder that can't be listed isn't asked for again and again.
+        if p.error.is_some() {
+            return Some(Vec::new());
+        }
+        let dir = p.dir.clone()?;
+        return folders_in(app, &dir, app.hidden);
+    };
+    let (head, part) = split_typed(&text);
+    let dir = resolve(&app.servers, p, head)?;
+    if p.missing
+        .as_ref()
+        .is_some_and(|(missing, _)| *missing == dir)
+    {
+        return Some(Vec::new());
+    }
+    let hidden = app.hidden || part.starts_with('.');
+    let part = part.to_lowercase();
+    let mut list = folders_in(app, &dir, hidden)?;
+    list.retain(|e| e.name.to_lowercase().starts_with(&part));
+    list.sort_by_key(|e| e.name.to_lowercase() != part);
+    Some(list)
 }
 
 fn up(app: &mut App) {
@@ -193,8 +270,99 @@ fn enter(app: &mut App) {
     let Some(list) = folders(app) else { return };
     let Some(p) = picker(app) else { return };
     if let Some(e) = list.get(p.sel) {
+        p.typed = None;
         show(p, e.path.clone());
     }
+}
+
+/// `/` or `~`: starts typing a path.
+fn start_typing(p: &mut Picker, first: char) {
+    p.typed = Some(first.to_string());
+    p.missing = None;
+    p.error = None;
+    p.sel = 0;
+    p.top = 0;
+}
+
+/// Enter while typing: goes to the folder picked from the list, or else to
+/// the one typed.
+fn go_typed(app: &mut App) {
+    let list = folders(app).unwrap_or_default();
+    let Mode::Send(p) = &mut app.mode else { return };
+    let Some(text) = p.typed.clone() else { return };
+    let (_, part) = split_typed(&text);
+    let picked = list.get(p.sel).filter(|_| !part.is_empty());
+    let dir = match picked {
+        Some(e) => Some(e.path.clone()),
+        None => resolve(&app.servers, p, &text),
+    };
+    if let Some(dir) = dir {
+        p.typed = None;
+        return show(p, dir);
+    }
+    // A login folder that isn't known yet: connect for it.
+    if let Some(rest) = text.strip_prefix('~') {
+        p.typed = None;
+        let (machine, under) = (p.machine, PathBuf::from(rest.trim_start_matches('/')));
+        switch(app, machine, under);
+    }
+}
+
+/// Tab while typing: completes the name as far as the folders listed agree,
+/// or to the one picked, with its slash.
+fn complete(app: &mut App) {
+    let Some(list) = folders(app) else { return };
+    let Some(p) = picker(app) else { return };
+    let Some(text) = &p.typed else { return };
+    let (head, part) = split_typed(text);
+    let Some(first) = list.first() else { return };
+    let mut common: Vec<char> = first.name.chars().collect();
+    for e in &list[1..] {
+        let same = common
+            .iter()
+            .zip(e.name.chars())
+            .take_while(|(a, b)| **a == *b)
+            .count();
+        common.truncate(same);
+    }
+    let done = if list.len() > 1 && common.len() > part.chars().count() {
+        format!("{head}{}", common.iter().collect::<String>())
+    } else {
+        let Some(e) = list.get(p.sel) else { return };
+        format!("{head}{}/", e.name)
+    };
+    p.typed = Some(done);
+    p.missing = None;
+    p.sel = 0;
+    p.top = 0;
+}
+
+fn type_key(app: &mut App, k: KeyEvent) {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let Some(p) = picker(app) else { return };
+    let Some(text) = &mut p.typed else { return };
+    match k.code {
+        KeyCode::Enter => return go_typed(app),
+        KeyCode::Tab => return complete(app),
+        KeyCode::Down => return p.sel += 1,
+        KeyCode::Up => return p.sel = p.sel.saturating_sub(1),
+        KeyCode::Esc => p.typed = None,
+        KeyCode::Backspace => {
+            if text.pop().is_none() || text.is_empty() {
+                p.typed = None;
+            }
+        }
+        KeyCode::Char('u') if ctrl => text.clear(),
+        KeyCode::Char('w') if ctrl => {
+            let chars: Vec<char> = text.chars().collect();
+            *text = chars[..word_start(&chars)].iter().collect();
+        }
+        KeyCode::Char(c) if !ctrl => text.push(c),
+        _ => return,
+    }
+    p.missing = None;
+    p.sel = 0;
+    p.top = 0;
 }
 
 fn send(app: &mut App, cut: bool) {
@@ -221,6 +389,9 @@ fn send(app: &mut App, cut: bool) {
 pub fn key(app: &mut App, k: KeyEvent) {
     let machines = app.servers.len() + 1;
     let Some(p) = picker(app) else { return };
+    if p.typed.is_some() {
+        return type_key(app, k);
+    }
     match k.code {
         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
         KeyCode::Down | KeyCode::Char('j') => p.sel += 1,
@@ -231,16 +402,13 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h' | '-') => up(app),
         KeyCode::Tab => {
             let next = (p.machine + 1) % machines;
-            switch(app, next);
+            switch(app, next, PathBuf::new());
         }
         KeyCode::BackTab => {
             let prev = (p.machine + machines - 1) % machines;
-            switch(app, prev);
+            switch(app, prev, PathBuf::new());
         }
-        KeyCode::Char('~') => {
-            let machine = p.machine;
-            switch(app, machine);
-        }
+        KeyCode::Char(c @ ('/' | '~')) => start_typing(p, c),
         KeyCode::Char('c') => send(app, false),
         KeyCode::Char('m') => send(app, true),
         _ => {}
@@ -249,7 +417,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
 
 pub fn click(app: &mut App, click: Click, double: bool) {
     match click {
-        Click::Machine(i) => switch(app, i),
+        Click::Machine(i) => switch(app, i, PathBuf::new()),
         Click::Up => up(app),
         Click::Folder(i) => {
             if let Some(p) = picker(app) {
@@ -336,9 +504,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         x += nw + 1;
     }
 
-    // Where it is.
+    // Where it is, or the path being typed.
     let path_y = inner.y + 1;
-    if let Some(dir) = &p.dir {
+    if let Some(typed) = &p.typed {
+        let chars: Vec<char> = typed.chars().collect();
+        let line = Rect::new(inner.x, path_y, inner.width, 1);
+        edit_line(buf, line, &chars, chars.len(), true, Style::new());
+    } else if let Some(dir) = &p.dir {
         let shown = match remote::is_remote(dir) {
             true => remote::display(dir),
             false => tilde(dir),
@@ -356,7 +528,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         inner.width,
         inner.height.saturating_sub(3),
     );
-    let note = match (&p.error, &p.dir, &list) {
+    let error = match p.typed {
+        Some(_) => p.missing.as_ref().map(|(_, err)| err),
+        None => p.error.as_ref(),
+    };
+    let note = match (error, &p.dir, &list) {
         (Some(err), ..) => Some((fmt::ellipsize_end(err, rows.width as usize), th.error)),
         (None, None, _) => Some(("Connecting…".to_string(), th.faint)),
         (None, Some(_), None) => Some(("Loading…".to_string(), th.faint)),
@@ -367,7 +543,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         text(buf, rows.x, rows.y, &note, rows.width, style);
     }
     let list = list.unwrap_or_default();
-    if p.error.is_none() && !list.is_empty() {
+    if error.is_none() && !list.is_empty() {
         p.sel = p.sel.min(list.len() - 1);
         let n = rows.height as usize;
         if p.sel < p.top {
@@ -400,17 +576,90 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
 
 /// The bottom line while the picker is open.
 pub fn hints(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &mut App, th: &Theme) {
-    let mut pairs = vec![
-        ("c", "Copy here", KeyCode::Char('c')),
-        ("m", "Move here", KeyCode::Char('m')),
-    ];
-    if !app.servers.is_empty() {
-        pairs.push(("Tab", "Machine", KeyCode::Tab));
+    let typing = matches!(&app.mode, Mode::Send(p) if p.typed.is_some());
+    let mut pairs = if typing {
+        vec![
+            ("Enter", "Go", KeyCode::Enter),
+            ("Tab", "Complete", KeyCode::Tab),
+            ("Esc", "Back", KeyCode::Esc),
+        ]
+    } else {
+        vec![
+            ("c", "Copy here", KeyCode::Char('c')),
+            ("m", "Move here", KeyCode::Char('m')),
+            ("/", "Type a path", KeyCode::Char('/')),
+        ]
+    };
+    if !typing {
+        if !app.servers.is_empty() {
+            pairs.push(("Tab", "Machine", KeyCode::Tab));
+        }
+        pairs.push(("Esc", "Cancel", KeyCode::Esc));
     }
-    pairs.push(("Esc", "Cancel", KeyCode::Esc));
     let labels: Vec<(&str, &str)> = pairs.iter().map(|&(k, l, _)| (k, l)).collect();
     let drawn = keys_at(buf, x, y, w, &labels, th);
     for (rect, (_, _, code)) in drawn.into_iter().zip(pairs) {
         app.hits.push((rect, Hit::Key(code)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::places::PlaceKind;
+
+    fn at(machine: usize, dir: &str) -> Picker {
+        Picker {
+            paths: Vec::new(),
+            machine,
+            dir: Some(PathBuf::from(dir)),
+            sel: 0,
+            top: 0,
+            error: None,
+            typed: Some(String::new()),
+            missing: None,
+        }
+    }
+
+    #[test]
+    fn typed_paths_are_on_the_machine_shown() {
+        let servers = [Place {
+            name: "web".into(),
+            path: remote::root("web"),
+            kind: PlaceKind::Server,
+        }];
+        let here = at(0, "/Users/me/src");
+        let resolve = |p: &Picker, text: &str| resolve(&servers, p, text);
+        assert_eq!(resolve(&here, "~"), Some(local_home()));
+        assert_eq!(
+            resolve(&here, "~/Downloads/"),
+            Some(local_home().join("Downloads"))
+        );
+        assert_eq!(resolve(&here, "/tmp"), Some(PathBuf::from("/tmp")));
+        assert_eq!(
+            resolve(&here, "../docs"),
+            Some(PathBuf::from("/Users/me/docs"))
+        );
+
+        let web = at(1, "/ssh:web/home/me");
+        assert_eq!(
+            resolve(&web, "/var/log"),
+            Some(PathBuf::from("/ssh:web/var/log"))
+        );
+        assert_eq!(
+            resolve(&web, "logs"),
+            Some(PathBuf::from("/ssh:web/home/me/logs"))
+        );
+        assert_eq!(resolve(&web, "/.."), Some(PathBuf::from("/ssh:web")));
+        // The login folder there is known only once connected.
+        assert_eq!(resolve(&web, "~/logs"), None);
+    }
+
+    #[test]
+    fn a_typed_path_splits_at_its_last_slash() {
+        assert_eq!(split_typed("~"), ("~/", ""));
+        assert_eq!(split_typed("~/Dow"), ("~/", "Dow"));
+        assert_eq!(split_typed("/var/"), ("/var/", ""));
+        assert_eq!(split_typed("src"), ("", "src"));
     }
 }

@@ -2043,7 +2043,7 @@ fn servers() -> Vec<Place> {
 }
 
 /// `a/b/../c` as `a/c`, without asking any disk: for remote paths.
-fn normalize(path: &Path) -> PathBuf {
+pub(super) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

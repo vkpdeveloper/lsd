@@ -629,8 +629,8 @@ are on that server, and `~` is your login folder there.
 ### Copy to
 
 `T` copies or moves the selected or marked items to a folder you pick by
-browsing, on this computer or any server: from here to a server, from a
-server to here, or from one server to another.
+browsing or by typing its path, on this computer or any server: from here
+to a server, from a server to here, or from one server to another.
 
 | Keys | |
 | --- | --- |
@@ -638,6 +638,7 @@ server to here, or from one server to another.
 | `j` `k` | Move |
 | `l` `Enter`, `h` `-` | Open a folder, go up |
 | `c` `m` | Copy, move into the folder shown |
+| `/` `~` | Type a path, like `~/Downloads`, on the machine shown. `Tab` completes a folder's name, `Enter` goes there |
 | `Esc` | Cancel |
 
 It opens where the last items went. The copy runs in the background with

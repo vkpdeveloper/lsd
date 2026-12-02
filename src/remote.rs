@@ -132,6 +132,15 @@ pub fn session(host: &str) -> io::Result<Arc<Session>> {
 /// The session to `host` if one is open. Never connects, so a check that
 /// runs every second can't start one.
 fn open(host: &str) -> Option<Arc<Session>> {
+    with_open(host, |c| c.session.clone())
+}
+
+/// The login folder on `host` if a session is open. Never connects.
+pub fn known_home(host: &str) -> Option<PathBuf> {
+    with_open(host, |c| join(host, &c.home))
+}
+
+fn with_open<T>(host: &str, f: impl FnOnce(&Conn) -> T) -> Option<T> {
     let slot = CONNS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -139,9 +148,7 @@ fn open(host: &str) -> Option<Arc<Session>> {
         .clone();
     // Busy means connecting, so not open yet.
     let conn = slot.try_lock().ok()?;
-    conn.as_ref()
-        .filter(|c| c.session.is_open())
-        .map(|c| c.session.clone())
+    conn.as_ref().filter(|c| c.session.is_open()).map(f)
 }
 
 /// Whether a connect error is one that signing in at the terminal can fix.

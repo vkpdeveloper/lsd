@@ -1,7 +1,8 @@
 //! Copies, moves and moves to the Trash run as tasks, in the background.
-//! While one runs, the footer shows how far it got, and `w` lists them,
-//! where a running one can be stopped. A task that stops or fails keeps the
-//! items it finished, and undo takes those back like any other step.
+//! While one runs, the footer shows how far it got, how fast it goes and the
+//! time left, and `w` lists them, where a running one can be stopped. A task
+//! that stops or fails keeps the items it finished, and undo takes those back
+//! like any other step.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,8 +23,8 @@ use super::ui::{fill, keys_at, keys_width, text, text_right};
 use super::undo::{Action, Note, Step};
 use super::work::{Done, Msg};
 use crate::df::clutter;
-use crate::fmt;
 use crate::fsops::{self, Progress, Size, Watch};
+use crate::{fmt, remote, rename};
 
 /// Progress goes to the screen at most this often, and only once a task has
 /// run this long, so work that is over at once never shows a progress line.
@@ -38,6 +39,18 @@ const KEEP: usize = 5;
 
 /// Columns between the parts of the progress line.
 const GAP: u16 = 3;
+
+/// What the progress line takes with a short title and all its parts but
+/// the bar. The footer keeps this much for it, shortening its other text.
+pub const WIDTH: u16 = 84;
+
+/// The speed is an average over about this long, weighted to the newest, so
+/// it follows a change without jumping at every report.
+const SMOOTH: Duration = Duration::from_secs(3);
+
+/// The speed and time left show once the work has been moving this long,
+/// since the first moments say little about the rest.
+const SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Tasks {
@@ -56,6 +69,7 @@ struct Task {
     title: String,
     /// None until the first report.
     progress: Option<Progress>,
+    pace: Pace,
     cancel: Arc<AtomicBool>,
     /// What it said when it ended, and whether that was an error.
     end: Option<(String, bool)>,
@@ -87,6 +101,7 @@ impl Tasks {
                 id,
                 title,
                 progress: None,
+                pace: Pace::default(),
                 cancel: cancel.clone(),
                 end: None,
             },
@@ -157,6 +172,7 @@ pub fn on_event(app: &mut App, id: u64, event: Event) {
     match event {
         Event::Progress(p) => {
             if let Some(task) = app.tasks.list.iter_mut().find(|t| t.id == id) {
+                task.pace.see(Instant::now(), count(&p, p.done));
                 task.progress = Some(p);
             }
         }
@@ -220,13 +236,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     panel(buf, above, app, th);
 }
 
-/// "Copying 3 items   45%   120 MB of 260 MB   ━━━━╸────   w Tasks", dropping
-/// what doesn't fit from the right.
+/// "Copying 3 items   45%   120 MB of 260 MB   48.0 MB/s   about 2 min left
+/// ━━━━╸────   w Tasks", dropping what doesn't fit from the right. The bar
+/// goes first and the speed and time left next, so `w` stays in reach.
 pub fn progress(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &mut App, th: &Theme) {
     let Some(task) = app.tasks.shown() else {
         return;
     };
     let p = task.progress.clone().unwrap_or_default();
+    let pace = [task.pace.speed(&p), task.pace.left(&p)];
     let end = x + w;
     let mut at = text(
         buf,
@@ -236,9 +254,12 @@ pub fn progress(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &mut App, th: &Th
         w,
         Style::new(),
     );
-    let mut part = |at: &mut u16, s: &str, style: Style| {
+    const HINT: &[(&str, &str)] = &[("w", "Tasks")];
+    let hint_w = keys_width(HINT);
+    // `keep`: the room it must leave after it.
+    let mut part = |at: &mut u16, s: &str, style: Style, keep: u16| {
         let sw = fmt::width(s) as u16;
-        if *at + GAP + sw <= end {
+        if *at + GAP + sw + keep <= end {
             *at = text(buf, *at + GAP, y, s, sw, style);
         }
     };
@@ -248,13 +269,15 @@ pub fn progress(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &mut App, th: &Th
             &mut at,
             &percent(f),
             Style::new().add_modifier(Modifier::BOLD),
+            0,
         );
     }
     if let Some(amount) = amount(&p) {
-        part(&mut at, &amount, th.dim);
+        part(&mut at, &amount, th.dim, 0);
     }
-    const HINT: &[(&str, &str)] = &[("w", "Tasks")];
-    let hint_w = keys_width(HINT);
+    for s in pace.iter().flatten() {
+        part(&mut at, s, th.dim, GAP + hint_w);
+    }
     if let Some(f) = fraction {
         let bar_w = end.saturating_sub(at + GAP * 2 + hint_w).min(24);
         if bar_w >= 6 {
@@ -290,8 +313,8 @@ pub fn list_keys(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &mut App, th: &T
 }
 
 /// The list, centered in `area` on a surface like the key list's, under a
-/// "Tasks" heading: a running task takes three rows (title and percent, bar,
-/// file and amount), a finished one the line it ended with.
+/// "Tasks" heading: a running task takes three rows (title, time left and
+/// percent; bar; file, speed and amount), a finished one the line it ended with.
 fn panel(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let tasks = &mut app.tasks;
     let sel = tasks
@@ -366,24 +389,55 @@ fn draw_task(buf: &mut Buffer, area: Rect, task: &Task, th: &Theme) {
     }
     let p = task.progress.clone().unwrap_or_default();
     let fraction = fraction(&p);
-    let (right, style) = if task.cancel.load(Ordering::Relaxed) {
-        ("Stopping".to_string(), th.dim)
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let top = if task.cancel.load(Ordering::Relaxed) {
+        vec![("Stopping".to_string(), th.dim)]
     } else {
-        let percent = fraction.map(percent).unwrap_or_default();
-        (percent, Style::new().add_modifier(Modifier::BOLD))
+        let left = task.pace.left(&p).map(|s| (s, th.dim));
+        let percent = fraction.map(|f| (percent(f), bold));
+        let mut top: Vec<_> = left.into_iter().chain(percent).collect();
+        // Short of room, the time left says more than the percent the bar shows.
+        if top.len() > 1 && !fits(&top, w) {
+            top.pop();
+        }
+        top
     };
-    let right_w = fmt::width(&right) as u16;
-    let title_w = w.saturating_sub(right_w + 2);
-    let title = fmt::ellipsize_end(&task.title, title_w as usize);
-    text(buf, x, y, &title, title_w, Style::new());
-    text_right(buf, x + w, y, &right, style);
+    let room = row(buf, x, y, w, &top);
+    let title = fmt::ellipsize_end(&task.title, room as usize);
+    text(buf, x, y, &title, room, Style::new());
     bar(buf, x, y + 1, w, fraction.unwrap_or(0.0), th);
-    let amount = amount(&p).unwrap_or_default();
-    let amount_w = fmt::width(&amount) as u16;
-    text_right(buf, x + w, y + 2, &amount, th.dim);
-    let file_w = w.saturating_sub(amount_w + 2);
-    let file = fmt::ellipsize_middle(&p.file, file_w as usize);
-    text(buf, x, y + 2, &file, file_w, th.dim);
+    let bottom: Vec<_> = [task.pace.speed(&p), amount(&p)]
+        .into_iter()
+        .flatten()
+        .map(|s| (s, th.dim))
+        .collect();
+    let room = row(buf, x, y + 2, w, &bottom);
+    let file = fmt::ellipsize_middle(&p.file, room as usize);
+    text(buf, x, y + 2, &file, room, th.dim);
+}
+
+/// Draws `parts` GAP apart at the end of the row, and returns the room left
+/// for a name before them, GAP short of the first. The first parts are
+/// dropped when they would leave less than a short name's room; the last
+/// always shows.
+fn row(buf: &mut Buffer, x: u16, y: u16, w: u16, parts: &[(String, Style)]) -> u16 {
+    let mut parts = parts;
+    while parts.len() > 1 && !fits(parts, w) {
+        parts = &parts[1..];
+    }
+    let mut end = x + w;
+    for (s, style) in parts.iter().rev() {
+        text_right(buf, end, y, s, *style);
+        end = end.saturating_sub(fmt::width(s) as u16 + GAP);
+    }
+    end.saturating_sub(x)
+}
+
+/// Whether `parts` leave a short name's room in a row `w` wide.
+fn fits(parts: &[(String, Style)], w: u16) -> bool {
+    const NAME: u16 = 16;
+    let width: u16 = parts.iter().map(|(s, _)| fmt::width(s) as u16 + GAP).sum();
+    width + NAME <= w
 }
 
 /// A thin bar `w` cells wide with `f` of it in the accent color, to half a cell.
@@ -399,16 +453,107 @@ fn bar(buf: &mut Buffer, x: u16, y: u16, w: u16, f: f64, th: &Theme) {
     }
 }
 
-/// How much of the total is done, by bytes, or by files when there are no
-/// bytes to count (empty files, the Trash).
+/// Whether a task is counted by files, because it has no bytes to count
+/// (empty files, the Trash). Otherwise it is counted by bytes.
+fn by_files(p: &Progress) -> bool {
+    p.total.is_some_and(|t| t.bytes == 0)
+}
+
+/// `size` in what `p` is counted by.
+fn count(p: &Progress, size: Size) -> u64 {
+    if by_files(p) { size.files } else { size.bytes }
+}
+
+/// How much of the total is done.
 fn fraction(p: &Progress) -> Option<f64> {
-    let total = p.total?;
-    let (done, all) = if total.bytes > 0 {
-        (p.done.bytes, total.bytes)
-    } else {
-        (p.done.files, total.files)
-    };
+    let (done, all) = (count(p, p.done), count(p, p.total?));
     (all > 0).then(|| done.min(all) as f64 / all as f64)
+}
+
+/// How fast a task goes, worked out from how its progress changes as reports
+/// come in, so it works the same for any task that reports.
+#[derive(Default)]
+struct Pace {
+    /// When the last report came, and how much was done by then.
+    last: Option<(Instant, u64)>,
+    /// When the work started to move.
+    since: Option<Instant>,
+    /// Exponential moving averages of the speed and of 1, both starting at
+    /// zero: their ratio is the average without the pull toward zero that
+    /// starting there gives.
+    speed: f64,
+    weight: f64,
+}
+
+impl Pace {
+    /// A report came `at`, with `done` done, counted as `count` counts.
+    fn see(&mut self, at: Instant, done: u64) {
+        let Some((then, before)) = self.last else {
+            self.last = Some((at, done));
+            return;
+        };
+        if self.since.is_none() && done == before {
+            // Not moving yet, while a paste measures what it copies: that
+            // wait isn't part of the speed.
+            self.last = Some((at, done));
+            return;
+        }
+        let dt = at.saturating_duration_since(then).as_secs_f64();
+        if dt <= 0.0 {
+            // Too close to tell; the next report counts this one's work.
+            return;
+        }
+        self.since.get_or_insert(then);
+        // Weighted by the time it covers, so reports that come unevenly, or
+        // queue up and arrive together, don't throw it.
+        let a = 1.0 - (-dt / SMOOTH.as_secs_f64()).exp();
+        let speed = done.saturating_sub(before) as f64 / dt;
+        self.speed += a * (speed - self.speed);
+        self.weight += a * (1.0 - self.weight);
+        self.last = Some((at, done));
+    }
+
+    /// How much a second, once the work has moved long enough to tell.
+    fn per_second(&self) -> Option<f64> {
+        let (since, (last, _)) = (self.since?, self.last?);
+        let settled = last.saturating_duration_since(since) >= SETTLE && self.weight > 0.0;
+        settled.then(|| self.speed / self.weight)
+    }
+
+    /// "48.0 MB/s", for a task counted by bytes.
+    fn speed(&self, p: &Progress) -> Option<String> {
+        let bytes = self.per_second()? as u64;
+        (!by_files(p) && bytes > 0).then(|| format!("{}/s", fmt::size(bytes)))
+    }
+
+    /// "about 2 min left", when the total is known.
+    fn left(&self, p: &Progress) -> Option<String> {
+        let rest = count(p, p.total?).saturating_sub(count(p, p.done));
+        let secs = rest as f64 / self.per_second()?;
+        // A stall gives no useful guess. Rounded up, so it never says
+        // nothing is left before the end.
+        (secs < 100.0 * 3600.0).then(|| time_left(secs.ceil() as u64))
+    }
+}
+
+/// "about 3 s left", "about 15 s left", "about 4 min left", "about 1 h 20
+/// min left". From 10 s up, seconds go by fives, so the number doesn't tick
+/// at every report.
+fn time_left(secs: u64) -> String {
+    if secs < 55 {
+        let secs = if secs < 10 {
+            secs.max(1)
+        } else {
+            (secs + 2) / 5 * 5
+        };
+        return format!("about {secs} s left");
+    }
+    let mins = (secs + 30) / 60;
+    match (mins / 60, mins % 60) {
+        (0, m) => format!("about {m} min left"),
+        (h, 0) => format!("about {h} h left"),
+        (h, m) => format!("about {h} h {m} min left"),
+    }
 }
 
 /// Rounded down, so it never says 100% before the end.
@@ -443,14 +588,26 @@ fn stopped_text(done: usize, of: usize, ing: &str, ed: &str) -> String {
 /// before an error or a stop can still be undone.
 pub fn paste(paths: &[PathBuf], dest: &Path, cut: bool, report: Report) -> Done {
     let mut watch = Watch::new(report);
-    // A move within one volume is a rename, which is instant, so only what
-    // will be copied is measured.
+    let remote = remote::is_remote(dest) || paths.iter().any(|p| remote::is_remote(p));
+    // A move within one volume, or one server, is a rename, which is
+    // instant, so only what will be copied is measured.
     let copied: Vec<PathBuf> = paths
         .iter()
-        .filter(|p| !cut || fsops::crosses_devices(p, dest))
+        .filter(|p| {
+            !cut || if remote {
+                !remote::same_machine(p, dest)
+            } else {
+                fsops::crosses_devices(p, dest)
+            }
+        })
         .cloned()
         .collect();
-    watch.progress.total = fsops::measure(&copied, Instant::now() + MEASURE_FOR, &mut watch);
+    let until = Instant::now() + MEASURE_FOR;
+    watch.progress.total = if remote {
+        remote::measure(&copied, until, &mut watch)
+    } else {
+        fsops::measure(&copied, until, &mut watch)
+    };
     let mut done = Vec::new();
     let mut failed = None;
     for src in paths {
@@ -458,10 +615,11 @@ pub fn paste(paths: &[PathBuf], dest: &Path, cut: bool, report: Report) -> Done 
             break;
         }
         let one = std::slice::from_ref(src);
-        let result = if cut {
-            fsops::move_into(one, dest, &mut watch)
-        } else {
-            fsops::copy_into(one, dest, &mut watch)
+        let result = match (remote, cut) {
+            (false, false) => fsops::copy_into(one, dest, &mut watch),
+            (false, true) => fsops::move_into(one, dest, &mut watch),
+            (true, false) => remote::copy_into(one, dest, &mut watch),
+            (true, true) => remote::move_into(one, dest, &mut watch),
         };
         match result {
             Ok(new) => done.extend(new.into_iter().map(|new| (src.clone(), new))),
@@ -480,7 +638,8 @@ pub fn paste(paths: &[PathBuf], dest: &Path, cut: bool, report: Report) -> Done 
         .map(|n| n.to_string_lossy().into_owned());
     // An item moved into the folder it was in stayed put.
     done.retain(|(src, new)| src != new);
-    let journal = (!done.is_empty()).then(|| {
+    // Undo only knows this machine's files and Trash.
+    let journal = (!done.is_empty() && !remote).then(|| {
         let srcs: Vec<_> = done.iter().map(|(src, _)| src.clone()).collect();
         let (kind, action) = if cut {
             let back = done.into_iter().map(|(src, new)| (new, src)).collect();
@@ -588,6 +747,125 @@ pub fn trash(paths: &[PathBuf], report: Report) -> Done {
     }
 }
 
+/// Deletes items on a server for good, one at a time: servers have no Trash.
+pub fn delete_remote(paths: &[PathBuf], report: Report) -> Done {
+    let mut progress = Progress {
+        total: Some(Size {
+            bytes: 0,
+            files: paths.len() as u64,
+        }),
+        ..Progress::default()
+    };
+    let mut deleted = 0;
+    let mut failed = None;
+    for path in paths {
+        progress.file = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !report(&progress) {
+            break;
+        }
+        if let Err(err) = remote::delete(path) {
+            failed = Some(err);
+            break;
+        }
+        deleted += 1;
+        progress.done.files += 1;
+    }
+    let (text, error) = match failed {
+        Some(err) => (format!("Could not delete: {}", fsops::describe(&err)), true),
+        None if deleted < paths.len() => (
+            stopped_text(deleted, paths.len(), "deleting", "deleted"),
+            false,
+        ),
+        None => (format!("Deleted {}", describe_items(paths)), false),
+    };
+    Done {
+        text,
+        error,
+        select: None,
+        journal: None,
+    }
+}
+
+/// Puts items in the Trash back where they came from, one at a time, so
+/// what went back before an error or a stop can be undone. Items whose
+/// origin is unknown stay in the Trash.
+pub fn put_back(paths: &[PathBuf], report: Report) -> Done {
+    let mut progress = Progress {
+        total: Some(Size {
+            bytes: 0,
+            files: paths.len() as u64,
+        }),
+        ..Progress::default()
+    };
+    // (where it came from, where it went), which differ when that name
+    // was taken.
+    let mut done = Vec::new();
+    let mut unknown = Vec::new();
+    let mut failed = None;
+    let mut stopped = false;
+    for path in paths {
+        progress.file = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if !report(&progress) {
+            stopped = true;
+            break;
+        }
+        match fsops::origin(path) {
+            None => unknown.push(path.clone()),
+            Some(origin) => match fsops::put_back(path, &origin) {
+                Ok(dest) => done.push((origin, dest)),
+                Err(err) => {
+                    failed = Some(err);
+                    break;
+                }
+            },
+        }
+        progress.done.files += 1;
+    }
+    let back: Vec<PathBuf> = done.iter().map(|(_, dest)| dest.clone()).collect();
+    let journal = (!back.is_empty()).then(|| {
+        Note::Did(Step {
+            label: format!("put back of {}", describe_items(&back)),
+            action: Action::Trash(back.clone()),
+        })
+    });
+    let renamed = done.iter().filter(|(from, to)| from != to).count();
+    let mut text = match (&failed, &done[..]) {
+        (Some(err), _) => format!("Could not put back: {}", fsops::describe(err)),
+        _ if stopped => stopped_text(done.len(), paths.len(), "putting back", "put back"),
+        (None, []) => String::new(),
+        (None, [(from, to)]) if from != to => format!(
+            "Put back {} as “{}”",
+            describe_items(std::slice::from_ref(from)),
+            rename::name(to)
+        ),
+        (None, _) if renamed > 0 => {
+            format!("Put back {}, {renamed} renamed", describe_items(&back))
+        }
+        (None, _) => format!("Put back {}", describe_items(&back)),
+    };
+    if !unknown.is_empty() {
+        let sep = if text.is_empty() { "" } else { ". " };
+        text += &format!(
+            "{sep}Don't know where {} came from",
+            describe_items(&unknown)
+        );
+    }
+    Done {
+        text,
+        error: failed.is_some() || !unknown.is_empty(),
+        select: None,
+        journal,
+    }
+}
+
 /// Deletes `paths`, which are in the Trash already, for good, one at a time.
 /// Nothing goes in the journal: they can't be put back.
 pub fn delete(paths: &[PathBuf], emptying: bool, home: &Path, report: Report) -> Done {
@@ -675,6 +953,60 @@ mod tests {
             })
             .collect();
         (paths, dest)
+    }
+
+    #[test]
+    fn put_back_places_what_it_can_and_never_overwrites() {
+        let tmp = TempDir::new();
+        let docs = tmp.path().join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("b.txt"), "newer b").unwrap();
+        let gone = tmp.path().join("gone/deeper");
+        let mut paths = crate::fsops::tests::fake_trash(
+            tmp.path(),
+            &[
+                ("a.txt", &gone.join("a.txt")),
+                ("b.txt", &docs.join("b.txt")),
+                // A record that climbs out of its folder is not trusted.
+                ("c.txt", &docs.join("../c.txt")),
+            ],
+        );
+        let trash = paths[0].parent().unwrap().to_path_buf();
+        // No record of where it came from.
+        fs::write(trash.join("d.txt"), "d.txt").unwrap();
+        paths.push(trash.join("d.txt"));
+        let in_trash = || {
+            let mut names = names(&trash);
+            names.retain(|n| n != ".DS_Store");
+            names
+        };
+
+        let done = put_back(&paths, &mut |_| true);
+        assert_eq!(
+            done.text,
+            "Put back 2 items, 1 renamed. Don't know where 2 items came from"
+        );
+        assert!(done.error);
+        // Its folder was gone, so it was made again.
+        assert_eq!(fs::read_to_string(gone.join("a.txt")).unwrap(), "a.txt");
+        // Its name was taken, so it got a free one.
+        assert_eq!(fs::read_to_string(docs.join("b.txt")).unwrap(), "newer b");
+        assert_eq!(fs::read_to_string(docs.join("b 2.txt")).unwrap(), "b.txt");
+        assert!(!tmp.path().join("c.txt").exists());
+        assert_eq!(in_trash(), ["c.txt", "d.txt"]);
+        let Some(Note::Did(step)) = done.journal else {
+            panic!("nothing for undo");
+        };
+        let Action::Trash(back) = step.action else {
+            panic!("undo of a put back moves it to the Trash");
+        };
+        assert_eq!(back, [gone.join("a.txt"), docs.join("b 2.txt")]);
+
+        let done = put_back(&[trash.join("d.txt")], &mut |_| true);
+        assert_eq!(done.text, "Don't know where “d.txt” came from");
+        assert!(done.error);
+        assert!(done.journal.is_none());
+        assert_eq!(in_trash(), ["c.txt", "d.txt"]);
     }
 
     #[test]
@@ -830,5 +1162,122 @@ mod tests {
         let unknown = Progress { total: None, ..p };
         assert_eq!(fraction(&unknown), None);
         assert_eq!(amount(&unknown).unwrap(), "120.0 MB");
+    }
+
+    /// Feeds `pace` a report every 100 ms from `from` ms on, `per_beat` more
+    /// done each time, and returns where it got to.
+    fn beats(pace: &mut Pace, t0: Instant, from: u64, beats: u64, done: u64, per_beat: u64) -> u64 {
+        for i in 1..=beats {
+            pace.see(
+                t0 + Duration::from_millis(from + i * 100),
+                done + i * per_beat,
+            );
+        }
+        done + beats * per_beat
+    }
+
+    #[test]
+    fn speed_and_time_left_wait_for_the_copy_to_settle() {
+        let t0 = Instant::now();
+        let mut pace = Pace::default();
+        let p = |bytes| Progress {
+            done: Size { bytes, files: 0 },
+            total: Some(Size {
+                bytes: 980_000_000,
+                files: 9,
+            }),
+            file: String::new(),
+        };
+        // Measuring first, for 2 s: nothing moves, and that doesn't count.
+        beats(&mut pace, t0, 0, 20, 0, 0);
+        // Then 50 MB/s.
+        let done = beats(&mut pace, t0, 2000, 15, 0, 5_000_000);
+        assert_eq!(pace.speed(&p(done)), None, "too soon to say");
+        assert_eq!(pace.left(&p(done)), None);
+        let done = beats(&mut pace, t0, 3500, 15, done, 5_000_000);
+        assert_eq!(pace.speed(&p(done)).unwrap(), "50.0 MB/s");
+        // 830 MB to go: 16.6 s.
+        assert_eq!(pace.left(&p(done)).unwrap(), "about 15 s left");
+        let near_end = p(done + 700_000_000);
+        assert_eq!(pace.left(&near_end).unwrap(), "about 3 s left");
+
+        // Unknown total: the speed, but no time left.
+        let unknown = Progress {
+            total: None,
+            ..p(done)
+        };
+        assert_eq!(pace.speed(&unknown).unwrap(), "50.0 MB/s");
+        assert_eq!(pace.left(&unknown), None);
+    }
+
+    #[test]
+    fn speed_is_smoothed_and_follows_a_change() {
+        let t0 = Instant::now();
+        let mut pace = Pace::default();
+        let p = Progress::default();
+        let rate = |pace: &Pace| pace.per_second().unwrap() / 1e6;
+        // Uneven reports: 30 and 70 MB/s by turns, 50 on average.
+        let mut done = 0;
+        for i in 0..40 {
+            let per_beat = if i % 2 == 0 { 3_000_000 } else { 7_000_000 };
+            done = beats(&mut pace, t0, i * 100, 1, done, per_beat);
+            if i >= 20 {
+                assert!((45.0..55.0).contains(&rate(&pace)), "{}", rate(&pace));
+            }
+        }
+        // The screen was busy for half a second, then its reports came at
+        // once: together they still say 50 MB/s.
+        let at = t0 + Duration::from_millis(4500);
+        for k in 0..5 {
+            done += 5_000_000;
+            pace.see(at + Duration::from_micros(k), done);
+        }
+        assert!((45.0..55.0).contains(&rate(&pace)), "{}", rate(&pace));
+        // On to a slower disk at 10 MB/s: most of the way there in 3 s.
+        let done = beats(&mut pace, t0, 4500, 30, done, 1_000_000);
+        assert!(rate(&pace) < 25.0, "{}", rate(&pace));
+        beats(&mut pace, t0, 7500, 170, done, 1_000_000);
+        assert_eq!(pace.speed(&p).unwrap(), "10.0 MB/s");
+    }
+
+    #[test]
+    fn a_task_without_bytes_gets_time_left_by_files() {
+        let t0 = Instant::now();
+        let mut pace = Pace::default();
+        // Moving to the Trash, 2 items a second, 100 items.
+        for i in 0..=30 {
+            pace.see(t0 + Duration::from_millis(i * 500), i);
+        }
+        let p = Progress {
+            done: Size {
+                bytes: 0,
+                files: 30,
+            },
+            total: Some(Size {
+                bytes: 0,
+                files: 100,
+            }),
+            file: String::new(),
+        };
+        assert_eq!(pace.speed(&p), None, "items a second aren't a speed");
+        assert_eq!(pace.left(&p).unwrap(), "about 35 s left");
+        // A stall: nothing to go on.
+        let mut stalled = Pace::default();
+        for i in 0..30 {
+            stalled.see(t0 + Duration::from_secs(i), u64::from(i >= 1));
+        }
+        assert_eq!(stalled.left(&p), None);
+    }
+
+    #[test]
+    fn time_left_reads_plainly() {
+        assert_eq!(time_left(0), "about 1 s left");
+        assert_eq!(time_left(7), "about 7 s left");
+        assert_eq!(time_left(17), "about 15 s left");
+        assert_eq!(time_left(54), "about 55 s left");
+        assert_eq!(time_left(70), "about 1 min left");
+        assert_eq!(time_left(100), "about 2 min left");
+        assert_eq!(time_left(3599), "about 1 h left");
+        assert_eq!(time_left(4800), "about 1 h 20 min left");
     }
 }

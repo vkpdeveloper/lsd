@@ -7,10 +7,13 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::{Clear, Widget};
 
+use super::actions;
 use super::app::{App, Hit, Mode, RenameAt};
+use super::groups::GroupBy;
 use super::hints;
 use super::keymap;
 use super::tabs;
+use super::tags;
 use super::theme::Theme;
 use super::ui::{self, fill, text, text_right};
 use crate::archive;
@@ -44,9 +47,11 @@ pub enum Action {
     OpenDefault,
     QuickLook,
     Extract,
+    Compress,
     Copy,
     Cut,
     Paste,
+    CopyTo,
     CopyPath,
     CopyName,
     Rename,
@@ -55,9 +60,14 @@ pub enum Action {
     NewFolder,
     Trash,
     EmptyTrash,
+    PutBack,
     Reveal,
+    Tags,
     Hidden,
     Sort(SortKey),
+    Group(GroupBy),
+    /// One of your own actions, by its place in `app.actions.list`.
+    User(usize),
 }
 
 impl Menu {
@@ -92,6 +102,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
     use Action::*;
     let paste = app.clip.is_some().then_some(Paste);
     let empty = app.showing_trash().then_some(EmptyTrash);
+    let put_back = app.showing_trash_top().then_some(PutBack);
     let groups: Vec<Vec<Line>> = match item {
         Some(i) => {
             app.pick(i);
@@ -108,7 +119,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
                 .current()
                 .is_some_and(|e| !e.is_dir && archive::kind(&e.name).is_some());
             let many = (app.marks.len() > 1).then_some(RenameMany);
-            [
+            let mut groups: Vec<Vec<Line>> = [
                 vec![
                     Some(Open),
                     folder.then_some(OpenInNewTab),
@@ -116,18 +127,38 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
                     Some(QuickLook),
                     archive.then_some(Extract),
                 ],
-                vec![Some(Copy), Some(Cut), paste, Some(CopyPath), Some(CopyName)],
-                vec![Some(Rename), many, Some(NewFolder), Some(Reveal)],
-                vec![Some(Trash), empty],
+                vec![
+                    Some(Copy),
+                    Some(Cut),
+                    paste,
+                    Some(CopyTo),
+                    Some(CopyPath),
+                    Some(CopyName),
+                ],
+                // After Rename, as in Finder.
+                vec![
+                    Some(Rename),
+                    many,
+                    Some(Compress),
+                    Some(NewFolder),
+                    Some(Reveal),
+                ],
+                vec![put_back, Some(Trash), empty],
+                vec![Some(Tags)],
             ]
             .into_iter()
             .map(|g| g.into_iter().flatten().map(Line::Entry).collect())
-            .collect()
+            .collect();
+            // Your own actions that fit, above the Trash.
+            groups.insert(3, actions::entries(app));
+            groups
         }
         None => {
             let sorts = [SortKey::Name, SortKey::Kind, SortKey::Date, SortKey::Size];
             let mut sort = vec![Line::Heading("Sort by")];
             sort.extend(sorts.map(|key| Line::Entry(Sort(key))));
+            let mut group = vec![Line::Heading("Group by")];
+            group.extend(GroupBy::ALL.map(|by| Line::Entry(Group(by))));
             vec![
                 [paste, Some(NewFolder)]
                     .into_iter()
@@ -137,6 +168,7 @@ pub fn open(app: &mut App, item: Option<usize>, at: Position) {
                 empty.map(Line::Entry).into_iter().collect(),
                 vec![Line::Entry(Hidden)],
                 sort,
+                group,
             ]
         }
     };
@@ -162,9 +194,11 @@ fn label(app: &App, action: Action) -> String {
         Action::OpenDefault => "Open in default app",
         Action::QuickLook => "Quick Look",
         Action::Extract => "Extract to…",
+        Action::Compress => "Compress…",
         Action::Copy => "Copy",
         Action::Cut => "Cut",
         Action::Paste => "Paste",
+        Action::CopyTo => "Copy to…",
         Action::CopyPath => "Copy path",
         Action::CopyName => "Copy name",
         Action::Rename => "Rename",
@@ -174,13 +208,17 @@ fn label(app: &App, action: Action) -> String {
         Action::Trash if app.showing_trash() => "Delete for good",
         Action::Trash => "Move to Trash",
         Action::EmptyTrash => "Empty Trash",
+        Action::PutBack => "Put Back",
         Action::Reveal => ui::REVEAL,
+        Action::Tags => "Tags…",
         Action::Hidden if app.hidden => "Hide hidden files",
         Action::Hidden => "Show hidden files",
         Action::Sort(SortKey::Name) => "Name",
         Action::Sort(SortKey::Kind) => "Kind",
         Action::Sort(SortKey::Date) => "Date",
         Action::Sort(SortKey::Size) => "Size",
+        Action::Group(by) => by.label(),
+        Action::User(i) => return app.actions.list[i].name.clone(),
     };
     s.to_string()
 }
@@ -194,9 +232,11 @@ fn right(app: &App, action: Action) -> Option<String> {
         Action::OpenDefault => K::OpenDefault,
         Action::QuickLook => K::QuickLook,
         Action::Extract => K::Extract,
+        Action::Compress => K::Compress,
         Action::Copy => K::Copy,
         Action::Cut => K::Cut,
         Action::Paste => K::Paste,
+        Action::CopyTo => K::CopyTo,
         Action::CopyPath => K::CopyPath,
         Action::CopyName => K::CopyName,
         Action::Rename => K::Rename,
@@ -204,12 +244,16 @@ fn right(app: &App, action: Action) -> Option<String> {
         Action::NewFolder => K::NewFolder,
         Action::Trash => K::Trash,
         Action::EmptyTrash => K::EmptyTrash,
+        Action::PutBack => K::PutBack,
         Action::Reveal => K::Reveal,
+        Action::Tags => K::Tags,
         Action::Hidden => K::ToggleHidden,
         Action::Sort(key) if key == app.sort.key => {
             let down = matches!(key, SortKey::Date | SortKey::Size) != app.sort.reverse;
             return Some(if down { "▾" } else { "▴" }.into());
         }
+        Action::User(i) => app.keymap.scripted(&app.actions.list[i].file)?,
+        Action::Group(by) => return (by == app.group).then(|| "✓".into()),
         Action::OpenInNewTab | Action::Sort(_) => return None,
     };
     hints::key_of(&app.keymap, same)
@@ -236,11 +280,13 @@ pub fn run(app: &mut App, i: usize) {
             }
         }
         Action::Extract => app.extract_prompt(),
+        Action::Compress => app.compress_prompt(),
         Action::Copy | Action::Cut => {
             let paths = app.targets();
             app.set_clip(paths, action == Action::Cut);
         }
         Action::Paste => app.paste(),
+        Action::CopyTo => super::send::open(app),
         Action::CopyPath | Action::CopyName => {
             let paths = app.targets();
             app.copy_text(&paths, action == Action::CopyName);
@@ -256,9 +302,19 @@ pub fn run(app: &mut App, i: usize) {
             app.ask_trash(paths);
         }
         Action::EmptyTrash => app.ask_empty(),
+        Action::PutBack => {
+            let paths = app.targets();
+            app.put_back(paths);
+        }
         Action::Reveal => app.show_in_finder(),
+        Action::Tags => {
+            let paths = app.targets();
+            tags::open(app, paths);
+        }
         Action::Hidden => app.toggle_hidden(),
         Action::Sort(key) => app.sort_by(key),
+        Action::Group(by) => app.group_by(by),
+        Action::User(i) => actions::run(app, i),
     }
 }
 

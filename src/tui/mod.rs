@@ -4,21 +4,29 @@
 //! messages on one channel; each burst of messages leads to at most one frame,
 //! and nothing redraws unless something changed.
 
+mod actions;
 mod app;
+mod compress;
 mod db;
 mod extract;
 mod find;
+mod fixes;
 mod git;
+mod groups;
+mod here;
 mod hints;
 mod input;
+mod jump;
 mod keymap;
 mod menu;
 mod pics;
+mod send;
 mod settings;
 mod sizes;
 mod storage;
 mod table;
 mod tabs;
+mod tags;
 mod tasks;
 mod theme;
 mod ui;
@@ -54,6 +62,7 @@ use crate::term::Term;
 use crate::{editor, leaf};
 pub use app::View;
 use app::{App, Handoff};
+pub use groups::GroupBy;
 use pics::Pics;
 use theme::Theme;
 use work::{Loader, Msg};
@@ -93,11 +102,13 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     let mut app = App::new(dir, select, opts.sort, opts.show_hidden, tx.clone());
     app.icons = opts.icons;
     settings::configure(&mut app, opts.config);
+    app.fixes = fixes::Fixes::start(term.tmux_hint);
     if opts.storage {
         app.show_storage();
     }
     let load = Loader::new(&tx);
     let input = Input::spawn(tx.clone());
+    let visits = here::Visits::new(&app.cwd);
 
     let mut terminal = setup(answers.kitty_keys)?;
     let mut tui = Tui {
@@ -111,9 +122,15 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         mouse: true,
         area: Rect::default(),
         frames: Vec::new(),
+        visits,
     };
     let result = tui.run(&mut terminal, rx);
-    let cleanup = tui.pics.cleanup();
+    let mut cleanup = tui.pics.cleanup();
+    // The terminal heard of every folder lsd showed. Unless the shell follows
+    // lsd there (`--cwd-file`), it hears the shell's own folder again.
+    if opts.cwd_file.is_none() || tui.app.stay_put {
+        cleanup.extend(here::back_to_shell());
+    }
     restore(&mut terminal, &cleanup, tui.kitty_keys);
 
     if std::env::var_os("LSD_FRAME_STATS").is_some() {
@@ -283,6 +300,8 @@ struct Tui {
     area: Rect,
     /// Time to build each frame, and to build and write it.
     frames: Vec<(Duration, Duration)>,
+    /// Folders stayed in, for zoxide.
+    visits: here::Visits,
 }
 
 const TICK: Duration = Duration::from_secs(1);
@@ -331,6 +350,12 @@ impl Tui {
             while let Ok(msg) = rx.try_recv() {
                 dirty |= self.handle(msg);
             }
+            // The check's answer comes by the next tick at the latest.
+            dirty |= self.app.fixes.receive();
+            if std::mem::take(&mut self.app.fixes.redetect) && fixes::redetect(&mut self.pics) {
+                terminal.clear()?;
+                dirty = true;
+            }
             if self.app.quit {
                 break;
             }
@@ -341,6 +366,7 @@ impl Tui {
             let now = Instant::now();
             if now >= next_tick {
                 self.app.tick();
+                here::tick(&mut self.visits, &self.app, now);
                 next_tick = now + TICK;
             }
             dirty |= sizes::resort_if_due(&mut self.app, now);
@@ -392,6 +418,7 @@ impl Tui {
             cursor::Show
         )?;
         disable_raw_mode()?;
+        let mut signed = None;
         let result = match &handoff {
             Handoff::Leaf { leaf, path } => leaf::open(leaf, path).map_err(|reason| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -401,6 +428,13 @@ impl Tui {
             Handoff::Rename { editor, list, .. } => editor::open(editor, list, None),
             Handoff::Config { editor, path } => editor::open(editor, path, None),
             Handoff::Run(commands) => run_all(commands),
+            Handoff::Action(job) => actions::run_in_terminal(job),
+            Handoff::SignIn { host, .. } => {
+                execute!(terminal.backend_mut(), cursor::MoveTo(0, 0))?;
+                println!("Signing in to {host}…");
+                signed = Some(crate::remote::connect(host, true).map(|(_, home)| home));
+                Ok(())
+            }
         };
         enable_raw_mode()?;
         execute!(
@@ -430,10 +464,21 @@ impl Tui {
             storage::ran(&mut self.app, result);
             return Ok(());
         }
+        if let Handoff::Action(job) = &handoff {
+            actions::ran(&mut self.app, job, result);
+            return Ok(());
+        }
+        if let Handoff::SignIn { host, then } = handoff {
+            if let Some(signed) = signed {
+                self.app.signed_in(&host, then, signed);
+            }
+            return Ok(());
+        }
         match result {
             Err(msg) => self.app.fail(msg),
             // The file may have changed: new size, date and git status.
             Ok(()) if matches!(handoff, Handoff::Edit { .. }) => {
+                self.app.save_opened();
                 self.app.load(self.app.cwd.clone())
             }
             Ok(()) => {}
@@ -476,7 +521,23 @@ impl Tui {
                 tasks::on_event(&mut self.app, id, event);
                 true
             }
-            Msg::Thumb(..) | Msg::Half(..) | Msg::Info(..) | Msg::DbPreview(..) => true,
+            Msg::Connected(host, result, picking) => {
+                self.app.on_connected(host, result, picking);
+                true
+            }
+            Msg::SignIn(host, path) => {
+                self.app.on_sign_in(host, path);
+                true
+            }
+            Msg::Opened(remote, local, default_app) => {
+                self.app.on_opened(remote, local, default_app);
+                true
+            }
+            Msg::Thumb(..)
+            | Msg::Half(..)
+            | Msg::Info(..)
+            | Msg::DbPreview(..)
+            | Msg::Fetched(..) => true,
         }
     }
 

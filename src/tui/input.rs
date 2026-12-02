@@ -10,16 +10,22 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Position;
 
+use super::actions;
 use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
+use super::compress;
 use super::extract;
 use super::find::{self, Kind, Scope};
+use super::fixes;
 use super::git;
+use super::jump;
 use super::keymap::{self, Action, Key, Lookup};
 use super::menu;
+use super::send;
 use super::settings;
 use super::storage;
 use super::table::Outcome;
 use super::tabs;
+use super::tags;
 use super::tasks;
 use crate::archive;
 
@@ -57,7 +63,7 @@ pub struct Pending {
 const WHICH_KEY_DELAY: Duration = Duration::from_millis(200);
 
 impl Pending {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.count == 0 && self.op.is_none() && self.seq.is_empty() && self.letter.is_none()
     }
 
@@ -211,6 +217,9 @@ fn key(app: &mut App, k: KeyEvent) {
     }
     // A message stays until the next key.
     app.status = None;
+    if fixes::key(app, k) {
+        return;
+    }
     // Storage's own keys come before the keymap's.
     if app.on_storage
         && matches!(app.mode, Mode::Normal)
@@ -254,8 +263,12 @@ fn key(app: &mut App, k: KeyEvent) {
         }
         Mode::Menu(_) => menu::key(app, k),
         Mode::Extract(_) => extract::key(app, k),
+        Mode::Compress(_) => compress::key(app, k),
+        Mode::Send(_) => send::key(app, k),
         Mode::Find => find::key(app, k),
         Mode::Settings(_) => settings::key(app, k),
+        Mode::Jump(_) => jump::key(app, k),
+        Mode::Tags(_) => tags::key(app, k),
     }
     // The which-key panel waits from the first key of a command.
     if !app.keys.is_empty() && app.keys.since.is_none() {
@@ -424,6 +437,8 @@ fn target(app: &App, m: Motion, count: Option<usize>) -> Option<usize> {
     let last = n.checked_sub(1)?;
     let sel = app.sel.min(last);
     let cols = app.cols();
+    let layout = app.layout();
+    let (row, col) = layout.place(sel);
     let times = count.unwrap_or(1);
     let step = |by: usize, back: bool| {
         if back {
@@ -434,11 +449,10 @@ fn target(app: &App, m: Motion, count: Option<usize>) -> Option<usize> {
     };
     let to = match m {
         Motion::Down | Motion::Up if cols > 1 => {
-            // Row by row in the icon grid, until the edge.
-            let rows = if m == Motion::Down { 1 } else { -1 };
+            // Row by row in the icon grid, past group headers, until the edge.
             let mut at = None;
             for _ in 0..times {
-                match app::grid_step(at.unwrap_or(sel), rows, cols, n) {
+                match layout.step(at.unwrap_or(sel), m == Motion::Down) {
                     Some(i) => at = Some(i),
                     None => break,
                 }
@@ -449,8 +463,8 @@ fn target(app: &App, m: Motion, count: Option<usize>) -> Option<usize> {
         Motion::Up | Motion::Left => step(times, true),
         Motion::First => count.map_or(0, |c| c - 1).min(last),
         Motion::Last => count.map_or(last, |c| c - 1).min(last),
-        Motion::RowStart => sel / cols * cols,
-        Motion::RowEnd => (sel / cols * cols + cols - 1).min(last),
+        Motion::RowStart => layout.items(row)?.start,
+        Motion::RowEnd => layout.items(row)?.end - 1,
         Motion::Page { halves } => {
             let rows = app.rows_shown();
             let rows = if halves.abs() == 1 {
@@ -458,10 +472,21 @@ fn target(app: &App, m: Motion, count: Option<usize>) -> Option<usize> {
             } else {
                 rows
             };
-            step(rows * cols * times, halves < 0)
+            // By rows on screen, group headers too, in the same column; past
+            // the edge, the first or last item.
+            let to = if halves > 0 {
+                Some(row + rows * times)
+            } else {
+                row.checked_sub(rows * times)
+            };
+            match to.and_then(|r| layout.items_near(r, halves < 0)) {
+                Some(items) => (items.start + col).min(items.end - 1),
+                None if halves > 0 => last,
+                None => 0,
+            }
         }
         Motion::Screen(at) => {
-            let last_row = last / cols;
+            let last_row = layout.total() - 1;
             // Inside the scroll margin, so the view does not move, except
             // at the very start or end.
             let m = app::margin(app.rows_shown());
@@ -480,7 +505,8 @@ fn target(app: &App, m: Motion, count: Option<usize>) -> Option<usize> {
                 Align::Middle => top + (bottom - top) / 2,
                 Align::Bottom => bottom.saturating_sub(times - 1).max(top),
             };
-            (row * cols + sel % cols).min(last)
+            let items = layout.items_near(row, at == Align::Bottom)?;
+            (items.start + col).min(items.end - 1)
         }
         Motion::Find { c, back } => seek(sel, n, back, times, |i| {
             app.entry(i)
@@ -562,11 +588,31 @@ fn visual_action(app: &mut App, action: Action) {
             app.end_visual(false);
             app.ask_trash(paths);
         }
+        A::PutBack => {
+            let paths = app.targets();
+            app.end_visual(false);
+            app.put_back(paths);
+        }
         A::OtherEnd => app.swap_visual(),
+        // On the range, which stays marked.
+        A::Actions | A::Script(_) => {
+            app.mode = Mode::Normal;
+            run(app, action, None);
+        }
+        A::Compress => app.compress_prompt(),
+        A::CopyTo => {
+            app.end_visual(false);
+            send::open(app);
+        }
         A::RenameMany => {
             let paths = app.targets();
             app.end_visual(false);
             app.start_bulk_rename(paths);
+        }
+        A::Tags => {
+            let paths = app.targets();
+            app.end_visual(false);
+            tags::open(app, paths);
         }
         A::Visual | A::Clear => app.end_visual(true),
         _ => {}
@@ -614,6 +660,7 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
         }
         A::Home => app.home(),
         A::Storage => app.show_storage(),
+        A::Zoxide => jump::open(app),
         A::Filter => app.mode = Mode::Filter,
         A::FindFiles => find::open(app, Scope::Project, Kind::Files),
         A::SearchText => find::open(app, Scope::Project, Kind::Text),
@@ -630,18 +677,18 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
         A::ToggleHidden => app.toggle_hidden(),
         A::Sort => app.cycle_sort(),
         A::ReverseSort => app.reverse_sort(),
+        A::ToggleGroups => app.toggle_groups(),
         A::TogglePreview => app.preview = !app.preview,
         A::ToggleEnvValues => app.toggle_values(),
         A::ToggleMouse => app.toggle_mouse(),
         A::ToggleSidebar => app.sidebar = !app.sidebar,
         A::ViewIcons | A::ViewList | A::ViewColumns | A::ViewGallery => {
-            app.view = match action {
+            app.set_view(match action {
                 A::ViewIcons => View::Icons,
                 A::ViewList => View::List,
                 A::ViewColumns => View::Columns,
                 _ => View::Gallery,
-            };
-            app.follow = true;
+            });
         }
         A::AlignTop => app.align(Align::Top),
         A::AlignMiddle => app.align(Align::Middle),
@@ -664,13 +711,23 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
             app.ask_trash(paths);
         }
         A::EmptyTrash => app.ask_empty(),
+        A::PutBack => {
+            let paths = lines(app, count);
+            app.put_back(paths);
+        }
         A::Rename => app.start_rename(RenameAt::Extension),
         A::RenameStart => app.start_rename(RenameAt::Start),
         A::RenameEnd => app.start_rename(RenameAt::End),
         A::ReplaceName => app.start_rename(RenameAt::NewStem),
         A::ReplaceAll => app.start_rename(RenameAt::NewName),
         A::NewFolder => app.new_folder(),
+        A::Tags => {
+            let paths = app.targets();
+            tags::open(app, paths);
+        }
         A::Extract => app.extract_prompt(),
+        A::Compress => app.compress_prompt(),
+        A::CopyTo => send::open(app),
         A::RenameMany => {
             // With nothing marked, every item shown.
             let paths = if app.marks.is_empty() {
@@ -681,6 +738,12 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
             app.start_bulk_rename(paths);
         }
         A::Tasks => app.tasks.open(),
+        A::Actions => actions::pick(app),
+        A::Script(_) => {
+            if let Some(file) = app.keymap.script(action).map(String::from) {
+                actions::run_keyed(app, &file);
+            }
+        }
         A::Undo => app.undo(false),
         A::Redo => app.undo(true),
         A::Mark => {
@@ -720,6 +783,7 @@ fn ex(app: &mut App, line: &str) {
         "q" | "q!" | "quit" | "wq" | "x" => tabs::close_current(app),
         "qa" | "qa!" | "qall" | "wqa" | "xa" => app.quit = true,
         "cd" => app.cd(arg),
+        "z" => jump::z(app, arg),
         "h" | "help" => app.mode = Mode::Help,
         "set" | "settings" => settings::open(app),
         "df" | "disk" | "storage" => app.show_storage(),
@@ -911,8 +975,14 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
     if matches!(app.mode, Mode::Find) {
         return find::mouse(app, m);
     }
+    if matches!(app.mode, Mode::Jump(_)) {
+        return jump::mouse(app, m);
+    }
     if matches!(app.mode, Mode::Settings(_)) {
         return settings::mouse(app, m);
+    }
+    if matches!(app.mode, Mode::Tags(_)) {
+        return tags::mouse(app, m);
     }
     if app.tasks.is_open() {
         return tasks::mouse(app, m);
@@ -963,9 +1033,14 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 _ => {}
             }
             match app.mode {
-                Mode::Help | Mode::Confirm(_) | Mode::Extract(_) => {
+                Mode::Help | Mode::Confirm(_) | Mode::Extract(_) | Mode::Compress(_) => {
                     app.mode = Mode::Normal;
                     app.help_top = 0;
+                    return true;
+                }
+                // A click outside the picker closes it.
+                Mode::Send(_) if !matches!(hit, Some(Hit::Send(_))) => {
+                    app.mode = Mode::Normal;
                     return true;
                 }
                 Mode::Rename(_) => app.commit_rename(),
@@ -1010,10 +1085,14 @@ fn mouse(app: &mut App, clicks: &mut Clicks, m: MouseEvent) -> bool {
                 app.help_top = app.help_top.saturating_add_signed(if up { -3 } else { 3 });
                 return true;
             }
+            if matches!(app.mode, Mode::Send(_)) {
+                send::wheel(app, up);
+                return true;
+            }
             // Nothing behind a prompt or a menu moves.
             if matches!(
                 app.mode,
-                Mode::Confirm(_) | Mode::Rename(_) | Mode::Extract(_)
+                Mode::Confirm(_) | Mode::Rename(_) | Mode::Extract(_) | Mode::Compress(_)
             ) {
                 return false;
             }
@@ -1071,10 +1150,7 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         }
         Hit::Back => app.go_back(),
         Hit::Forward => app.go_forward(),
-        Hit::View(v) => {
-            app.view = v;
-            app.follow = true;
-        }
+        Hit::View(v) => app.set_view(v),
         Hit::Filter => app.mode = Mode::Filter,
         Hit::Sort(key) => app.sort_by(key),
         // A click puts the keys in the diff; a double click goes full screen.
@@ -1082,6 +1158,9 @@ fn click(app: &mut App, hit: Hit, double: bool) {
         Hit::Tab(i) => tabs::switch(app, i),
         Hit::CloseTab(i) => tabs::close(app, i),
         Hit::Storage(hit) => storage::click(app, hit, double),
+        Hit::Tag(name) => tags::show(app, &name),
+        Hit::Server(host) => app.connect_to(host, PathBuf::new()),
+        Hit::Send(c) => send::click(app, c, double),
         Hit::Text
         | Hit::Key(_)
         | Hit::Act(_)
@@ -1239,7 +1318,8 @@ mod tests {
         press(&mut app, "2yn");
         assert!(app.clip.is_none());
         assert_eq!(app.status.as_ref().unwrap().text, "Copied 2 names");
-        assert!(!app.osc.is_empty());
+        // OSC 52, after the OSC 7 that told the terminal the folder.
+        assert!(app.osc.windows(5).any(|w| w == b"\x1b]52;"));
         press(&mut app, "yp");
         assert_eq!(app.status.as_ref().unwrap().text, "Copied path");
     }
@@ -1377,6 +1457,49 @@ mod tests {
         assert_eq!(app.sel, 7, "the last row is short");
         press(&mut app, "0k");
         assert_eq!(app.sel, 3);
+    }
+
+    #[test]
+    fn groups_keep_the_selection_and_rows() {
+        let mut app = app(&["a.md", "b.png", "c.md", "d.png", "e.png"]);
+        app.view = View::Icons;
+        app.grid_cols = 2;
+        app.page = 6;
+        let name = |app: &App| app.current().unwrap().name.clone();
+        app.select(2);
+        press(&mut app, "zu");
+        assert_eq!(app.status.as_ref().unwrap().text, "Grouped by Kind");
+        // Documents: a.md c.md, then Images: b.png d.png / e.png.
+        assert_eq!(name(&app), "c.md");
+        assert_eq!(app.sel, 1);
+        press(&mut app, "j");
+        assert_eq!(name(&app), "d.png", "past the header, same column");
+        press(&mut app, "j");
+        assert_eq!(name(&app), "e.png", "into the short row");
+        press(&mut app, "kk");
+        assert_eq!(name(&app), "a.md");
+        press(&mut app, "$");
+        assert_eq!(name(&app), "c.md", "rows end with their group");
+        // Half of three rows on screen: two rows, one of them a header.
+        press(&mut app, "<C-d>");
+        assert_eq!(name(&app), "d.png");
+        press(&mut app, "k");
+
+        // The list goes item by item across headers.
+        press(&mut app, "zl");
+        press(&mut app, "j");
+        assert_eq!(name(&app), "b.png");
+
+        // Narrowing the filter drops the emptied group.
+        app.set_filter("png".into());
+        assert_eq!(app.groups.len(), 1);
+        assert_eq!((app.groups[0].start, app.groups[0].len), (0, 3));
+
+        // Off again, the order is the sort's and the selection stays.
+        app.set_filter(String::new());
+        press(&mut app, "zu");
+        assert!(app.groups.is_empty());
+        assert_eq!((name(&app), app.sel), ("b.png".into(), 1));
     }
 
     #[test]

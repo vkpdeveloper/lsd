@@ -24,7 +24,7 @@ fff-search = { version = "0.11", default-features = false, features = ["ripgrep"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 libc = "0.2"
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }
 # fff's matcher, to show which letters of a name matched.
 neo_frizbee = "0.13"
 # Not used directly: fff's file watcher doesn't build with notify 9.0.0 yet,
@@ -38,11 +38,14 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled", 
 serde_json = { version = "1", features = ["preserve_order"] }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
 tar = { version = "0.4", default-features = false }
+# The config file, changed in place so its comments and order stay.
+toml_edit = "0.25"
 two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
 unicode-width = "0.2"
 # zstd is the C library (built with musl-gcc on Linux, like Oniguruma); the
-# other archive formats are pure Rust.
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "zstd", "xz"] }
+# other archive formats are pure Rust, and so is the AES-256 that locks a zip
+# made with a password.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "zstd", "xz", "aes-crypto"] }
 zstd = { version = "0.14", default-features = false }
 
 # The freedesktop thumbnail cache names files by the MD5 of their URI.

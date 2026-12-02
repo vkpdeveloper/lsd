@@ -11,15 +11,20 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
 use super::app::{App, Confirm, Hit, Mode, Rename, View, describe_items};
+use super::compress;
 use super::extract;
 use super::find;
+use super::fixes;
 use super::git;
 use super::hints;
+use super::jump;
 use super::menu;
 use super::pics::Pics;
+use super::send;
 use super::settings;
 use super::storage;
 use super::tabs;
+use super::tags;
 use super::tasks;
 use super::theme::Theme;
 use super::views;
@@ -142,6 +147,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     settings::draw(buf, area, app, cx.th);
     menu::draw(buf, area, app, cx.th);
     extract::draw(buf, area, app, cx.th);
+    compress::draw(buf, area, app, cx.th);
+    send::draw(buf, area, app, cx.th);
+    jump::draw(buf, area, app, cx.th);
+    tags::draw(buf, area, app, cx.th);
     tasks::draw(buf, area, app, cx.th);
     if matches!(app.mode, Mode::Find) {
         find::draw(buf, area, app, cx);
@@ -390,7 +399,7 @@ fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
     edit_line(buf, inner, &chars, chars.len(), filtering, style);
 }
 
-/// Favorites, Recent and Locations on the sidebar's surface. The place you
+/// Favorites, Recent, Locations and Servers on the sidebar's surface. The place you
 /// are in has an accent edge; the one picked with `gs` has the selection.
 fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let th = cx.th;
@@ -405,6 +414,8 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         ("Favorites", app.favorites.len()),
         ("Recent", app.recent.len()),
         ("Locations", app.locations.len()),
+        ("Servers", app.servers.len()),
+        ("Tags", app.tags.places.len()),
     ] {
         if n > 0 {
             if !rows.is_empty() {
@@ -456,7 +467,11 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             text(buf, row.x, y, "▎", 1, th.accent);
         }
         let mut x = row.x + 2;
-        if cx.icons == Icons::Nerd {
+        if place.kind == PlaceKind::Tag {
+            // A tag shows its color, whatever the icons.
+            tags::dot(buf, x, y, app.tags.color_of(&place.name), glyph, th);
+            x += 2;
+        } else if cx.icons == Icons::Nerd {
             text(buf, x, y, place_glyph(place.kind), 1, glyph);
             x += 2;
         }
@@ -464,6 +479,8 @@ fn sidebar(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         text(buf, x, y, &name, row.right() - x, name_style);
         let hit = match place.kind {
             PlaceKind::Storage => Hit::Storage(storage::Hit::Open),
+            PlaceKind::Server => Hit::Server(place.name.clone()),
+            PlaceKind::Tag => Hit::Tag(place.name.clone()),
             _ => Hit::Go(place.path.clone()),
         };
         app.hits.push((row, hit));
@@ -484,6 +501,8 @@ fn place_glyph(kind: PlaceKind) -> &'static str {
         PlaceKind::Trash => "\u{f1f8}",
         PlaceKind::Folder => "\u{f07b}",
         PlaceKind::Storage => "\u{f200}",
+        PlaceKind::Server => "\u{f233}",
+        PlaceKind::Tag => "\u{f02b}",
     }
 }
 
@@ -509,6 +528,12 @@ pub fn display_name(app: &App, path: &Path) -> String {
     {
         return p.name.clone();
     }
+    // A server's top level goes by the host's name.
+    if let Some((host, at)) = crate::remote::split(path)
+        && at == Path::new("/")
+    {
+        return host.to_string();
+    }
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
@@ -523,6 +548,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         return tasks::list_keys(buf, x, y, w, app, th);
     }
     match &app.mode {
+        Mode::Normal if fixes::asking(app) => fixes::hints(buf, area, app, th),
         Mode::Normal if app.on_storage => storage::hints(buf, area, app, th),
         Mode::Normal | Mode::Visual(_) => hints::browse(buf, area, app, cx),
         Mode::Confirm(confirm) => {
@@ -577,8 +603,11 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
         Mode::Rename(_) => keys(buf, x, y, w, &[("Enter", "Rename"), ("Esc", "Cancel")], th),
         Mode::Extract(_) => extract::hints(buf, x, y, w, app, th),
+        Mode::Send(_) => send::hints(buf, x, y, w, app, th),
+        Mode::Compress(_) => compress::hints(buf, x, y, w, app, th),
         Mode::Filter => hints::filter(buf, area, app, th),
         Mode::Find => keys(buf, x, y, w, &find::hints(&app.finder), th),
+        Mode::Tags(_) => keys(buf, x, y, w, &tags::HINTS, th),
         Mode::Menu(_) => keys(
             buf,
             x,
@@ -611,6 +640,7 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         ),
         // The key list draws its own; the rest have screens of their own.
         Mode::Settings(_) => settings::footer(buf, x, y, w, app, th),
+        Mode::Jump(_) => keys(buf, x, y, w, jump::HINTS, th),
         Mode::Help | Mode::QuickLook | Mode::Table(_) | Mode::Db(_) => {}
     }
 }

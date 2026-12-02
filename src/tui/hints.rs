@@ -137,7 +137,7 @@ fn following(app: &App) -> Option<(String, Vec<Vec<Pair>>)> {
             first.push((keymap::label(last), format!("{verb} to the last item")));
         }
         let mut groups = vec![first];
-        groups.extend(grouped(&map.next(op_keys)));
+        groups.extend(grouped(map, &map.next(op_keys)));
         return Some((verb.to_string(), groups));
     }
     if seq.is_empty() {
@@ -165,13 +165,13 @@ fn following(app: &App) -> Option<(String, Vec<Vec<Pair>>)> {
             next.push((key, does));
         }
     }
-    let title = title(&next);
-    Some((title, grouped(&next)))
+    let title = title(map, &next);
+    Some((title, grouped(map, &next)))
 }
 
 /// Next keys in groups, in the order of the `?` list. Keys that only lead
 /// to more come last.
-fn grouped(next: &[(Key, Option<Action>)]) -> Vec<Vec<Pair>> {
+fn grouped(map: &Keymap, next: &[(Key, Option<Action>)]) -> Vec<Vec<Pair>> {
     let order = |a: Action| ACTIONS.iter().position(|i| i.action == a);
     let mut groups = Vec::new();
     for group in Group::ALL {
@@ -185,7 +185,7 @@ fn grouped(next: &[(Key, Option<Action>)]) -> Vec<Vec<Pair>> {
             groups.push(
                 in_group
                     .into_iter()
-                    .map(|(k, a)| (k.label(), a.label().to_string()))
+                    .map(|(k, a)| (k.label(), map.label(a).to_string()))
                     .collect(),
             );
         }
@@ -203,10 +203,10 @@ fn grouped(next: &[(Key, Option<Action>)]) -> Vec<Vec<Pair>> {
 
 /// The which-key panel's title: the first word every label shares (Quit,
 /// Replace), else the group most of the keys belong to.
-fn title(next: &[(Key, Option<Action>)]) -> String {
+fn title(map: &Keymap, next: &[(Key, Option<Action>)]) -> String {
     let labels: Vec<&str> = next
         .iter()
-        .filter_map(|(_, a)| a.map(Action::label))
+        .filter_map(|(_, a)| a.map(|a| map.label(a)))
         .collect();
     let word = |l: &str| l.split([' ', ',']).next().unwrap_or_default().to_string();
     if let [first, rest @ ..] = labels.as_slice()
@@ -259,7 +259,7 @@ pub fn browse(buf: &mut Buffer, area: Rect, app: &mut App, cx: &Ctx) {
     };
     let need = match &said {
         Some((text, _, undo)) => fmt::width(text) as u16 + undo_w(*undo),
-        None if busy => 32,
+        None if busy => tasks::WIDTH,
         None => {
             let lead = selected.as_deref().map_or(0, |s| fmt::width(s) as u16 + 3);
             lead + keys_width(&pairs[..pairs.len().min(3)])
@@ -355,18 +355,19 @@ fn suggest(
     } else {
         "Trash"
     };
+    // Picked items in the Trash are most likely there to go back.
+    let put_back = app.showing_trash_top().then_some((A::PutBack, "Put Back"));
     if matches!(app.mode, Mode::Visual(_)) {
         // The operators act at once here, so they aren't doubled.
-        let hints = [
+        let hints = put_back.into_iter().chain([
             (A::Copy, "Copy"),
             (A::Cut, "Cut"),
             (A::Trash, trash),
             (A::OtherEnd, "Other end"),
             (A::Clear, "Cancel"),
-        ];
+        ]);
         let keys = hints
-            .iter()
-            .filter_map(|&(a, label)| Some((map.first(a)?, label)))
+            .filter_map(|(a, label)| Some((map.first(a)?, label)))
             .collect();
         return (Some(selected), keys);
     }
@@ -377,12 +378,16 @@ fn suggest(
         } else {
             "Clear filter"
         };
-        let keys = pick(&[
-            (A::Copy, "Copy"),
-            (A::Cut, "Cut"),
-            (A::Trash, trash),
-            (A::Clear, esc),
-        ]);
+        let hints: Vec<_> = put_back
+            .into_iter()
+            .chain([
+                (A::Copy, "Copy"),
+                (A::Cut, "Cut"),
+                (A::Trash, trash),
+                (A::Clear, esc),
+            ])
+            .collect();
+        let keys = pick(&hints);
         return (Some(selected), keys);
     }
     let read_only = app.arc.inside(&app.cwd);
@@ -405,7 +410,7 @@ fn suggest(
         };
         return (None, keys);
     };
-    let mut hints = Vec::new();
+    let mut hints: Vec<_> = put_back.into_iter().collect();
     if app.showing_trash() {
         hints.push((A::EmptyTrash, "Empty Trash"));
     }
@@ -1064,8 +1069,18 @@ mod tests {
         let (mut app, _rx) = browse_in(dir);
         app.trash = Some(dir.to_path_buf());
         let hints = |app: &App| keys_of(&suggest(app, None, ALL).1);
-        assert_eq!(hints(&app)[0], "E Empty Trash");
+        assert_eq!(hints(&app)[..2], ["b Put Back", "E Empty Trash"]);
         app.marks.insert(dir.join("a"));
+        assert_eq!(
+            hints(&app),
+            ["b Put Back", "yy Copy", "dd Cut", "D Delete", "Esc Clear"]
+        );
+        // Inside a folder in the Trash, items have no record of their own.
+        fs::create_dir(dir.join("album")).unwrap();
+        fs::write(dir.join("album/1.jpg"), "1").unwrap();
+        let (mut app, _rx) = browse_in(&dir.join("album"));
+        app.trash = Some(dir.to_path_buf());
+        app.marks.insert(dir.join("album/1.jpg"));
         assert_eq!(hints(&app), ["yy Copy", "dd Cut", "D Delete", "Esc Clear"]);
     }
 
@@ -1182,7 +1197,10 @@ mod tests {
         let (mut app, _rx) = browse_in(tmp.path());
         let (title, keys) = next_keys(&mut app, "g");
         assert_eq!(title, "Go");
-        assert_eq!(keys, ["g", "x", "s", "f", ",", "d", "D", "t", "T"]);
+        let mut go = vec!["g", "x", "s", "f", "z", ",", "d", "D", "t", "T"];
+        // gz, the zoxide jump, only where zoxide is installed.
+        go.retain(|&k| k != "z" || Action::Zoxide.available());
+        assert_eq!(keys, go);
         assert_eq!(
             next_keys(&mut app, "y"),
             (

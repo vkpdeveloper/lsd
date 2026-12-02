@@ -167,7 +167,7 @@ fn detect_tmux(term: &mut Term) -> (Outer, IdMode) {
         // Variables from the shell that started the tmux server.
         outer = outer_from_env();
     }
-    if outer != Outer::Other && !matches!(passthrough, "on" | "all") {
+    if outer != Outer::Other && crate::fixes::passthrough_off(passthrough) {
         term.tmux_hint = true;
     }
     // Without RGB tmux downsamples truecolor, which would scramble kitty image ids.

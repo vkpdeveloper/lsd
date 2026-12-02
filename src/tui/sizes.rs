@@ -16,7 +16,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::app::{self, App, View};
+use super::app::{App, View};
+use super::groups::GroupBy;
 use super::work::{Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
 
@@ -370,8 +371,10 @@ impl Sizes {
     }
 
     fn needs(&self, e: &Entry) -> bool {
+        // Walking a folder on a server would take a round trip per folder.
         e.is_dir
             && !e.is_symlink
+            && !crate::remote::is_remote(&e.path)
             && self
                 .known
                 .get(&e.path)
@@ -458,10 +461,10 @@ impl Sizes {
 }
 
 /// Asks for the sizes the screen shows, after a frame: the selected folder
-/// when the preview pane shows it, and every folder of a list view or a size
-/// sort, rows on screen first.
+/// when the preview pane shows it, and every folder of a list view or one in
+/// size order, rows on screen first.
 pub fn request(app: &mut App) {
-    let all = app.view == View::List || app.sort.key == SortKey::Size;
+    let all = app.view == View::List || by_size(app);
     let pane = app.preview && matches!(app.view, View::Icons | View::List);
     let sizes = &app.sizes;
     let mut urgent = Vec::new();
@@ -475,7 +478,7 @@ pub fn request(app: &mut App) {
     }
     let mut rest = Vec::new();
     if all {
-        let first = app.top_row() * app.cols();
+        let first = app.first_shown();
         let on_screen = app.visible.iter().skip(first).take(app.page);
         for &i in on_screen {
             let e = &app.list.entries[i];
@@ -528,7 +531,7 @@ pub fn on_size(app: &mut App, path: PathBuf, m: Measured) -> bool {
         }
     }
     let changed = before != Some(m.total);
-    if here && changed && app.sort.key == SortKey::Size {
+    if here && changed && by_size(app) {
         app.sizes
             .resort
             .get_or_insert(app.sizes.sorted + RESORT_EVERY);
@@ -537,30 +540,37 @@ pub fn on_size(app: &mut App, path: PathBuf, m: Measured) -> bool {
     here
 }
 
-/// Re-sorts by size once sizes came in and enough time passed since the last
-/// time. The selected item keeps its place on screen. True when it sorted.
+/// Whether folder totals set the order: a size sort, or size groups.
+fn by_size(app: &App) -> bool {
+    app.sort.key == SortKey::Size || (app.group == GroupBy::Size && app.shows_groups())
+}
+
+/// Re-sorts and regroups by size once sizes came in and enough time passed
+/// since the last time. The selected item keeps its place on screen. True
+/// when it sorted.
 pub fn resort_if_due(app: &mut App, now: Instant) -> bool {
     if app.sizes.resort.is_none_or(|at| at > now) {
         return false;
     }
     app.sizes.resort = None;
     app.sizes.sorted = now;
-    if app.sort.key != SortKey::Size {
+    if !by_size(app) {
         return false;
     }
     let keep = app.current().map(|e| e.path.clone());
-    let cols = app.cols();
-    let offset = (app.sel / cols).saturating_sub(app.scroll);
-    let mut entries = app.list.entries.clone();
-    app.sizes.sort(&mut entries, app.sort);
-    let list = Rc::new(Listing {
-        entries,
-        mtime: app.list.mtime,
-        sort: app.sort,
-    });
-    app.dirs.insert(app.cwd.clone(), list.clone());
-    app.list = list;
-    app.visible = app::visible(&app.list.entries, app.hidden, &app.filter);
+    let offset = app.layout().place(app.sel).0.saturating_sub(app.scroll);
+    if app.sort.key == SortKey::Size {
+        let mut entries = app.list.entries.clone();
+        app.sizes.sort(&mut entries, app.sort);
+        let list = Rc::new(Listing {
+            entries,
+            mtime: app.list.mtime,
+            sort: app.sort,
+        });
+        app.dirs.insert(app.cwd.clone(), list.clone());
+        app.list = list;
+    }
+    app.rebuild();
     let at = keep.and_then(|p| {
         app.visible
             .iter()
@@ -568,7 +578,7 @@ pub fn resort_if_due(app: &mut App, now: Instant) -> bool {
     });
     if let Some(i) = at {
         app.sel = i;
-        app.scroll = (i / cols).saturating_sub(offset);
+        app.scroll = app.layout().place(i).0.saturating_sub(offset);
     }
     app.update_visual();
     true

@@ -52,7 +52,10 @@ static HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Whether `e` could be a database: a regular file at least a header long.
 pub fn maybe(e: &Entry) -> bool {
-    !e.is_dir && e.size >= 100 && e.mode & 0o170000 == 0o100000
+    !e.is_dir
+        && e.size >= 100
+        && e.mode & 0o170000 == 0o100000
+        && !crate::remote::is_remote(&e.path)
 }
 
 /// Whether the file starts like a SQLite database, whatever its name.

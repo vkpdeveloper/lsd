@@ -153,6 +153,7 @@ can be changed in [Settings](#settings).
 | `~` | Home |
 | `gs` | Pick a place in the sidebar: `j` `k` move, `Enter` goes there, `Esc` comes back |
 | `gf` `:df` | Storage. See [Storage](#storage) |
+| `gz` `:z words` | Jump to a folder with zoxide. See [zoxide](#zoxide) |
 | `yy` `dd` `p` | Copy, cut, paste. `x` cuts too |
 | `v` `V` | Select a range, then `y`, `d` or `D`. `o` jumps to the other end |
 | `m` | Mark. `yy`, `dd` and `D` act on marked items |
@@ -162,9 +163,14 @@ can be changed in [Settings](#settings).
 | `R` | Rename many in your editor. See [Rename many](#rename-many) |
 | `a` | New folder |
 | `X` | Extract an archive. See [Archives](#archives) |
+| `B` | Compress into a zip or tar archive, with a password if you like |
+| `T` | Copy or move to a folder you pick, here or on a server. See [Copy to](#copy-to) |
+| `#` | Tags. See [Tags](#tags) |
+| `!` | Run one of your own actions on the selected or marked items. See [Actions](#actions) |
 | `D` `Delete` | Move to the Trash. In the Trash, delete for good |
 | `E` | Empty the Trash |
-| `w` | Tasks: copies, moves and moves to the Trash, with their progress. `x` stops the selected one, `Esc` closes |
+| `b` | Put back from the Trash. See [Put Back](#put-back) |
+| `w` | Tasks: copies, moves and moves to the Trash, with their progress, speed and time left. `x` stops the selected one, `Esc` closes |
 | `u` `Ctrl-r` | Undo, redo. See [Undo](#undo) |
 | `Space` | Quick Look |
 | `gd` `gD` | Focus the diff in the preview pane, show it full screen. See [Git](#git) |
@@ -175,6 +181,7 @@ can be changed in [Settings](#settings).
 | `zm` | Mouse on or off. Off, the terminal selects text as usual |
 | `zp` `zs` | Preview pane, sidebar |
 | `s` `S` | Sort by, reverse |
+| `zu` | Groups on or off. See [Groups](#groups) |
 | `O` | Show in Finder |
 | `:cd path`, `:12` | Go to a folder, to item 12 |
 | `g,` `:settings` | Settings. See [Settings](#settings) |
@@ -186,15 +193,16 @@ can be changed in [Settings](#settings).
 
 The mouse works too. Click to select, double click to open, and click the
 top bar, any folder in its path, the sidebar and prompts. Shift-click or
-Ctrl-click marks. Right click opens a menu for the item, or for the folder
-on empty space, with the key for each entry. Click an entry, or hold the
+Ctrl-click marks. Right click opens a menu for the item, with your
+[actions](#actions) that fit it, or for the folder on empty space, with the
+key for each entry. Click an entry, or hold the
 right button, move to one and let go. The wheel scrolls whatever is under
 it, the files or the preview.
 
 With two or more tabs, a tab bar shows under the top bar. Click a tab to
 show it, or its `×` to close it. A middle click on a folder opens it in a new
-tab. Each tab keeps its own folder, history, view, sort and filter, and the
-clipboard is shared, so you can copy in one tab and paste in another. With the
+tab. Each tab keeps its own folder, history, view, sort, groups and filter,
+and the clipboard is shared, so you can copy in one tab and paste in another. With the
 [shell setup](#shell-setup), the shell ends up in the folder of the tab you quit from.
 
 ## Settings
@@ -206,18 +214,21 @@ key for the same thing and `x` removes one. `r` puts back the default, and
 `e` opens the file in your [editor](#editor). lsd reads the file again when
 you quit the editor.
 
-Every change is saved right away to `~/.config/lsd/config`, or
-`$XDG_CONFIG_HOME/lsd/config` when that is set. The file works like
-[Ghostty's](https://ghostty.org/docs/config): one `name = value` per line,
-`#` for comments, and a later line wins over an earlier one.
+Every change is saved right away to `~/.config/lsd/config.toml`, or
+`$XDG_CONFIG_HOME/lsd/config.toml` when that is set. It is a
+[TOML](https://toml.io) file: settings at the top, keys in `[keys]`, and
+your [actions](#actions) in `[actions."file name"]`. A change on the settings
+screen touches only its own line, so your comments and order stay.
 
-```
-view = list
+```toml
+view = "list"
 show-hidden-files = true
-sort = size
-keybind = ctrl+d=half_page_down
-keybind = g>h=home
-keybind = n=unbind
+sort = "size"
+
+[keys]
+"ctrl+d" = "half_page_down"
+"g>h" = "home"
+n = "unbind"
 ```
 
 | Setting | Values | Default |
@@ -227,6 +238,7 @@ keybind = n=unbind
 | `sort` | `name` `kind` `date` `size` | `name` |
 | `sort-reverse` | `true` `false` | `false` |
 | `folders-first` | `true` `false` | `false` |
+| `group-by` | `none` `kind` `date` `size` `name` | `none` |
 | `preview-pane` | `true` `false` | `true` |
 | `sidebar` | `true` `false` | `true` |
 | `mouse` | `true` `false` | `true` |
@@ -235,11 +247,18 @@ keybind = n=unbind
 Hidden files, the sort and the icons apply to printing too. Flags such as
 `-a`, `-t` and `-r`, and `LSD_ICONS`, win over the file. Keys such as `.`
 and `zs` change the browser until you quit, without touching the file. When
-a line is wrong, lsd says which one and skips it.
+a line is wrong, lsd says which one and skips it. When the file isn't valid
+TOML, lsd says where, starts with the defaults, and doesn't save over it.
+
+lsd used to keep its settings in `~/.config/lsd/config`, one `name = value`
+per line. When only that file is there, lsd writes `config.toml` from it,
+once, and leaves the old file as it was.
 
 ### Keys
 
-`keybind = trigger=action` binds keys the way Ghostty does:
+Each line of `[keys]` binds a trigger to an action, the way Ghostty does.
+A trigger with anything but letters, digits, `-` and `_` needs quotes:
+`"ctrl+d" = "half_page_down"`. Lines apply in order, so a later one wins.
 
 - A key takes its modifiers before it, joined by `+`: `ctrl+d`,
   `ctrl+shift+f`, `alt+enter`. The modifiers are `ctrl`, `alt`, `shift` and
@@ -248,8 +267,9 @@ a line is wrong, lsd says which one and skips it.
 - Keys with names: `enter`, `escape`, `tab`, `backspace`, `delete`,
   `insert`, `space`, `up` `down` `left` `right` (or `arrow_up` and so on),
   `home`, `end`, `page_up`, `page_down` and `f1` to `f24`.
-- `keybind = x=unbind` frees `x` and the keys that start with it.
-  `keybind = clear` frees every key, the defaults too.
+- `x = "unbind"` frees `x` and the keys that start with it.
+  `clear = true` frees every key, the defaults too, but not your actions'
+  keys.
 - Binding `g` alone frees `gg`, `gx` and the rest, and binding `g>q` frees
   `g` if it did something alone. `y` and `d` keep the keys after them,
   since they wait for a move (`yj`, `dG`).
@@ -292,6 +312,7 @@ The settings screen refuses a key that would break others and says why.
 | `home` | `~` | Home |
 | `pick_place` | `g>s` | Pick a place in the sidebar |
 | `storage` | `g>f` | Storage |
+| `zoxide` | `g>z` | Jump with zoxide |
 | `command_line` | `:` | Command line |
 | `settings` | `g>,` | Settings |
 | `filter` | `/` | Filter |
@@ -320,8 +341,13 @@ The settings screen refuses a key that would break others and says why.
 | `rename_many` | `R` | Rename many in your editor |
 | `new_folder` | `a` | New folder |
 | `extract` | `X` | Extract an archive |
+| `compress` | `B` | Compress |
+| `copy_to` | `T` | Copy to… |
+| `tags` | `#` | Tags |
+| `actions` | `!` | Run an action |
 | `trash` | `D` `delete` | Move to Trash |
 | `empty_trash` | `E` | Empty the Trash |
+| `put_back` | `b` | Put back from the Trash |
 | `undo` | `u` | Undo |
 | `redo` | `ctrl+r` | Redo |
 | `tasks` | `w` | Copies and moves in progress |
@@ -340,6 +366,7 @@ The settings screen refuses a key that would break others and says why.
 | `toggle_mouse` | `z>m` | Mouse |
 | `sort` | `s` | Sort by |
 | `reverse_sort` | `S` | Reverse the order |
+| `toggle_groups` | `z>u` | Groups |
 | `diff` | `g>d` | Diff |
 | `full_diff` | `g>D` | Full-screen diff |
 | `help` | `?` | All keys |
@@ -351,6 +378,49 @@ The settings screen refuses a key that would break others and says why.
 | `quit_stay_put` | `Q` | Quit, shell stays put |
 
 </details>
+
+## Actions
+
+Your own commands for files. Put a script in `~/.config/lsd/actions` and
+make it executable (`chmod +x`), and lsd offers it on the items you select
+or mark: in the right-click menu, and in the menu `!` opens. The script gets
+the items as arguments and runs in their folder, which `$LSD_DIR` holds too.
+The folder reloads when it ends.
+
+```sh
+#!/bin/sh
+# name: Convert to PNG
+# files: *.heic *.heif
+# run: background
+# each: yes
+sips -s format png "$1" --out "${1%.*}.png"
+```
+
+Comments at the top of the script, starting with `#` or `//`, say how it is
+offered and run. Each is optional:
+
+| Comment | Values | Default |
+| --- | --- | --- |
+| `name:` | What the menu calls it | From the file name: `convert-to-png.sh` is "Convert to png" |
+| `files:` | Name patterns, like `*.heic *.heif`. `*` is any run of characters, `?` any one | Any name |
+| `takes:` | `files`, `folders` or `both` | `files` with patterns, else `both` |
+| `count:` | `one`, `many` (two or more) or `any` | `any` |
+| `run:` | `terminal`: lsd steps aside, shows what the script prints and waits for a key. `background`: a task in the `w` list, while you go on | `terminal` |
+| `each:` | `yes` runs it once for each item, `no` once for all of them | `no` |
+
+An action shows up only when every item fits. `[actions."file name"]` in
+config.toml says the same things, wins over the script, and can give the
+action a key, which `[keys]` can change:
+
+```toml
+[actions."to-png.sh"]
+files = ["*.heic", "*.heif", "*.jpg"]
+key = "g>p"
+```
+
+lsd only runs a script you pick. In the background, the bottom line shows
+the last line it printed, or when it fails, the last line of its errors.
+`Ctrl-c` stops a script in the terminal and leaves lsd running.
 
 ## Rename many
 
@@ -367,12 +437,13 @@ Lines you leave alone stay as they are. `u` undoes the whole rename.
 
 `u` undoes the last file operation and `Ctrl-r` redoes it: renames (all of an
 `R` at once), cut and paste, copy and paste, new folders, extracting an
-archive and moving to the Trash.
+archive, moving to the Trash and putting back from it.
 
 - Undoing a copy, or an extract, moves what it made to the Trash.
 - Undoing a new folder removes it, or moves it to the Trash if something is in
   it now.
 - Undoing a move to the Trash puts the items back where they were.
+- Undoing a put back moves the items to the Trash again.
 - Deleting in the Trash, and emptying it, can't be undone, so both ask first.
 - A paste or a move to the Trash you stop with `w` and `x` keeps the items it
   finished, and `u` undoes those. The item it was on is left as it was.
@@ -380,15 +451,42 @@ archive and moving to the Trash.
 After an operation, the bottom line says what was done next to `u Undo`,
 until the next key. If the files changed since, for example an item was
 moved or its old name is taken, lsd says so and leaves everything as it is.
-lsd remembers what you did until you quit.
+
+lsd keeps the last 100 steps in `~/.local/state/lsd/undo` (or
+`$XDG_STATE_HOME/lsd/undo`), so `u` still works after you quit and open it
+again. All lsd windows share them: `u` undoes the last thing done in any
+window, and a step undone in one is gone from the others.
+
+## Put Back
+
+In the Trash, `b`, or Put Back in the right-click menu, moves the selected
+items back to where they were.
+
+- If their folder is gone, lsd makes it again.
+- If their name is taken there, they get a free one, like `notes 2.txt`.
+  Nothing is overwritten.
+- If lsd doesn't know where an item came from, it says so and leaves it in
+  the Trash. On Linux that comes from the Trash's own record. On macOS, from
+  lsd's record of what it moved to the Trash, or else from Finder's.
+
+## Groups
+
+Like Finder's Use Groups, the icon and list views can show items in groups,
+each under its name and count. Group by kind (Folders, Applications,
+Documents, Images, PDF Documents and so on), date modified (Today,
+Yesterday, Previous 7 Days, Previous 30 Days, then months and years), size or
+first letter. `zu` turns groups on and off, and the right-click menu on empty
+space or `group-by` in [Settings](#settings) picks how. The sort applies
+inside each group. Columns and the gallery show items without groups.
 
 ## Folder sizes
 
 The browser adds up what each folder holds in the background: the selected
 folder and the folders on screen first, then the rest. The list view's Size
 column, the preview pane and sorting by size use each total as it comes in,
-and the selection stays on the item you are on. The list view and a sort by
-size measure every folder; the other views measure only the selected one.
+and the selection stays on the item you are on. The list view, a sort by size
+and groups by size measure every folder; the other views measure only the
+selected one.
 
 A folder's size is the logical size of the files inside it, the number Finder
 shows first, not the space they take on disk. It counts hidden and git-ignored
@@ -507,6 +605,62 @@ are refused, so a hostile archive can't write anywhere else. Files keep
 their modified times and permissions, including the executable bit.
 Password protected zips, 7z and RAR files aren't supported.
 
+## Servers
+
+Every host in `~/.ssh/config`, and the files it includes, shows under
+Servers in the sidebar. Click one, or pick it with `gs`, and lsd opens your
+login folder there. There's nothing to set up: lsd runs your own `ssh`, so
+keys, the agent, `ProxyJump` and `ControlMaster` work the way they do in a
+terminal. Each server gets one connection, shared by every tab. When ssh
+needs a password, a passphrase or to trust a new host key, lsd hands it the
+terminal to ask, then carries on.
+
+On a server you browse, preview, copy, move, rename, make folders and delete
+the way you do here. Servers have no Trash, so `D` deletes for good, after
+asking. `Enter` opens a file as a local copy, in your editor or its app, and
+saving the copy puts it back on the server. `yp` copies paths the way `scp`
+takes them, like `web:/srv/www`. Undo, extract, compress, find, folder
+sizes, git and your actions only work on this computer.
+
+`:cd web:` goes to your login folder on `web`, `:cd web:logs` to a folder in
+it, and `:cd web:/srv/www` anywhere on it. In a server's folder, `:cd` paths
+are on that server, and `~` is your login folder there.
+
+### Copy to
+
+`T` copies or moves the selected or marked items to a folder you pick by
+browsing, on this computer or any server: from here to a server, from a
+server to here, or from one server to another.
+
+| Keys | |
+| --- | --- |
+| `Tab` `Shift-Tab` | Next, previous machine |
+| `j` `k` | Move |
+| `l` `Enter`, `h` `-` | Open a folder, go up |
+| `c` `m` | Copy, move into the folder shown |
+| `Esc` | Cancel |
+
+It opens where the last items went. The copy runs in the background with
+its progress, speed and time left at the bottom, and `w` lists it. Between two servers, the files
+stream through lsd, so the servers don't need to reach each other. A move on
+one server is a rename, and a move between machines deletes the originals
+only once the copy is whole. Nothing is overwritten: a name that's taken
+gets a number, like `notes 2.txt`.
+
+## Tags
+
+`#` adds and removes tags on the selected or marked items. On a Mac they're
+Finder's tags, colors included, so Finder shows what you set in lsd and the
+other way around. On Linux they're saved where KDE keeps them
+(`user.xdg.tags`). Type to filter or to make a new tag, `Enter` (or `Space`)
+puts a tag on or takes it off, and `Tab` changes its color.
+
+Tagged items show colored dots, and the sidebar lists your tags: pick one to
+see its files, wherever they are. In the filter, `/#work` keeps the items
+tagged Work. lsd keeps a list of tagged files in
+`~/.local/share/lsd/tags.db`, to find them fast and to keep tags on disks
+that can't store them.
+
 ## Find
 
 `Ctrl-f` finds files and folders by name anywhere in the project, and
@@ -535,6 +689,19 @@ and the home folder each keep their own index, so going from one to the
 other doesn't wait again. Searching inside files in the home folder reads
 them as it goes, so it's slower than in a project. What you
 opened is remembered in lsd's cache folder, never in the project.
+
+## zoxide
+
+If [zoxide](https://github.com/ajeetdsouza/zoxide) is on your PATH, lsd
+works with it. Without it, none of this shows.
+
+- `gz` lists the folders zoxide knows, best first. Type to narrow the list,
+  `↑` `↓` to move, `Enter` to go there, `Esc` to close.
+- `:z words` goes straight to the best match, like `z` in your shell.
+  `:z ..` and `:z ~/src` go to that folder, and `:z` alone opens the list.
+- A folder you stay in for a second counts as a visit, so zoxide learns the
+  folders you browse to in lsd. Folders you only pass through don't count,
+  and `_ZO_EXCLUDE_DIRS` applies as it does in the shell.
 
 ## Tables
 
@@ -660,11 +827,27 @@ and nano. A setting can carry options, like `export LSD_EDITOR="hx"` or
 | WezTerm, iTerm2 | iTerm2 images |
 | Alacritty, Terminal.app, others | Colored half blocks and emoji icons |
 
-In tmux, pictures need passthrough. Add this to `~/.tmux.conf`:
+In tmux, pictures and copying (`yp`, `yn`) need passthrough:
 
 ```
 set -g allow-passthrough on
 ```
+
+When it's off, lsd offers to fix it. On `y`, it adds that line to the
+config file tmux reads (`~/.tmux.conf` or `~/.config/tmux/tmux.conf`),
+keeping a copy of the old one next to it (`.lsd-backup` on the end), and
+turns it on in the running tmux, so pictures show right away.
+
+In iTerm2, copying needs Settings > General > Selection > "Applications in
+terminal may access clipboard", which starts off. lsd offers to turn it on.
+iTerm2 picks it up at once, with no restart.
+
+Press `d` at either question and lsd won't ask again. That's kept in
+`~/.local/state/lsd/fixes`.
+
+lsd tells the terminal which folder it shows, so a new tab or split in
+Ghostty, iTerm2, WezTerm, kitty or Terminal.app opens there. In tmux it sets
+the pane's `#{pane_path}`.
 
 `LSD_IMAGES=kitty|iterm|text` picks the picture protocol yourself, and
 `LSD_ICONS=nerd|none` (or `--icons`) picks the text icons.

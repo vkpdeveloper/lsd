@@ -1,22 +1,36 @@
-//! Moving one item to the Trash.
+//! Moving one item to the Trash, and finding where an item in the Trash
+//! came from, to put it back.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// Moves `path` to the Trash and returns where it ended up. Goes through
-/// NSFileManager, like Finder, so Put Back works. Foundation is loaded here,
-/// not linked, so runs that trash nothing don't pay for it.
+/// NSFileManager, the system's way to trash a file. Foundation is loaded
+/// here, not linked, so runs that trash nothing don't pay for it.
+///
+/// NSFileManager leaves no record for Finder's Put Back, so lsd keeps its
+/// own of where the item came from.
 #[cfg(target_os = "macos")]
 pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
+    let original = std::path::absolute(path)?;
+    let trashed = ns_trash(&original)?;
+    if let Some(file) = record::file() {
+        // Only Put Back needs it, so failing to note it doesn't fail the trashing.
+        let _ = record::add(&file, &trashed, &original);
+    }
+    Ok(trashed)
+}
+
+#[cfg(target_os = "macos")]
+fn ns_trash(path: &Path) -> io::Result<PathBuf> {
     use std::ffi::{CStr, c_char};
     use std::os::unix::ffi::OsStrExt;
     use std::ptr::null_mut;
 
     use crate::thumb::objc::{self, Id, Pool, msg};
 
-    let path = std::path::absolute(path)?;
     // For a proper NotFound instead of a Foundation message.
-    let meta = std::fs::symlink_metadata(&path)?;
+    let meta = std::fs::symlink_metadata(path)?;
     if objc::dlopen(c"/System/Library/Frameworks/Foundation.framework/Foundation").is_null() {
         return Err(io::Error::other("Foundation could not be loaded."));
     }
@@ -24,7 +38,7 @@ pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
     // SAFETY: Foundation is loaded, and every message matches its documented
     // signature. Results are autoreleased and drained with the pool.
     unsafe {
-        let url = objc::file_url(&path, meta.is_dir());
+        let url = objc::file_url(path, meta.is_dir());
         if url.is_null() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -64,8 +78,8 @@ pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
     freedesktop::trash(path, &freedesktop::data_home()?)
 }
 
-/// After `trashed` was moved back out of the Trash: macOS keeps no record
-/// to clean up.
+/// After `trashed` was moved back out of the Trash. lsd's own record of it
+/// goes the next time lsd trashes something, as it is no longer in the Trash.
 #[cfg(target_os = "macos")]
 pub fn forget(_trashed: &Path) {}
 
@@ -75,19 +89,219 @@ pub fn forget(trashed: &Path) {
     freedesktop::forget(trashed);
 }
 
+/// Where an item in the Trash came from: lsd's own record if lsd trashed
+/// it, else Finder's Put Back record.
+#[cfg(target_os = "macos")]
+pub fn origin(trashed: &Path) -> Option<PathBuf> {
+    record::file()
+        .and_then(|file| record::find(&file, trashed))
+        .or_else(|| finder_origin(trashed))
+}
+
+/// Where an item in the Trash came from, from its .trashinfo file.
+#[cfg(not(target_os = "macos"))]
+pub fn origin(trashed: &Path) -> Option<PathBuf> {
+    freedesktop::origin(trashed)
+}
+
+/// Where Finder would put an item back, from the `.DS_Store` in its
+/// folder. Finder keeps the folder relative to the top of the disk, and the
+/// Trash in the home folder only holds items from the disk mounted at `/`.
+#[cfg(any(target_os = "macos", test))]
+fn finder_origin(trashed: &Path) -> Option<PathBuf> {
+    let name = trashed.file_name()?.to_str()?;
+    let store = std::fs::read(trashed.parent()?.join(".DS_Store")).ok()?;
+    let (folder, original) = super::ds_store::put_back(&store, name)?;
+    let original = original.unwrap_or_else(|| name.to_string());
+    if original.is_empty() || original.contains('/') {
+        return None;
+    }
+    Some(Path::new("/").join(folder).join(original))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::finder_origin;
+    use crate::fsops::ds_store::tests::{leaf, store, text};
+    use crate::fsops::tests::TempDir;
+
+    #[test]
+    fn finder_records_give_the_folder_and_the_old_name() {
+        let tmp = TempDir::new();
+        let trash = tmp.path().join(".Trash");
+        fs::create_dir(&trash).unwrap();
+        let records = [
+            text("a.txt", b"ptbL", "Users/me/Desktop/"),
+            text("b 2.txt", b"ptbL", "Users/me/Documents/"),
+            text("b 2.txt", b"ptbN", "b.txt"),
+            text("c", b"ptbL", "Users/me/"),
+            text("c", b"ptbN", "../c"),
+        ];
+        fs::write(trash.join(".DS_Store"), store(&[leaf(&records)])).unwrap();
+        let origin = |name: &str| finder_origin(&trash.join(name));
+
+        // Without a kept name, the item still has its old one.
+        assert_eq!(
+            origin("a.txt"),
+            Some(PathBuf::from("/Users/me/Desktop/a.txt"))
+        );
+        assert_eq!(
+            origin("b 2.txt"),
+            Some(PathBuf::from("/Users/me/Documents/b.txt"))
+        );
+        // A name that is a path is not trusted.
+        assert_eq!(origin("c"), None);
+        assert_eq!(origin("d"), None);
+    }
+}
+
+/// lsd's own record of where the items it moved to the Trash came from, a
+/// line per item: where it is in the Trash, where it came from, and its
+/// device and inode, so an entry never applies to another item that took
+/// the same name in the Trash later. Entries go once their item has left
+/// the Trash.
+#[cfg(any(target_os = "macos", test))]
+mod record {
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+
+    use crate::state;
+
+    /// `trashed` in lsd's state folder. None in tests, which must leave the
+    /// real one alone.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn file() -> Option<PathBuf> {
+        if cfg!(test) {
+            return None;
+        }
+        state::dir().map(|dir| dir.join("trashed"))
+    }
+
+    struct Entry {
+        trashed: PathBuf,
+        original: PathBuf,
+        id: (u64, u64),
+    }
+
+    fn id(path: &Path) -> Option<(u64, u64)> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+
+    fn entries(text: &[u8]) -> impl Iterator<Item = Entry> {
+        text.split(|&b| b == b'\n').filter_map(|line| {
+            let [trashed, original, dev, ino] =
+                <[Vec<u8>; 4]>::try_from(state::split_line(line)?).ok()?;
+            let number = |n: &[u8]| std::str::from_utf8(n).ok()?.parse().ok();
+            Some(Entry {
+                trashed: PathBuf::from(OsStr::from_bytes(&trashed)),
+                original: PathBuf::from(OsStr::from_bytes(&original)),
+                id: (number(&dev)?, number(&ino)?),
+            })
+        })
+    }
+
+    fn push(out: &mut Vec<u8>, e: &Entry) {
+        let (dev, ino) = (e.id.0.to_string(), e.id.1.to_string());
+        let fields = [e.trashed.as_os_str(), e.original.as_os_str()].map(OsStr::as_bytes);
+        state::push_line(
+            out,
+            fields.into_iter().chain([dev.as_bytes(), ino.as_bytes()]),
+        );
+    }
+
+    /// Notes that `trashed`, now in the Trash, came from `original`.
+    pub fn add(file: &Path, trashed: &Path, original: &Path) -> io::Result<()> {
+        let entry = Entry {
+            trashed: trashed.to_path_buf(),
+            original: original.to_path_buf(),
+            id: id(trashed).ok_or(io::ErrorKind::NotFound)?,
+        };
+        let _lock = state::lock(file)?;
+        let mut out = Vec::new();
+        for e in entries(&state::read(file)?) {
+            if e.trashed != entry.trashed && id(&e.trashed) == Some(e.id) {
+                push(&mut out, &e);
+            }
+        }
+        push(&mut out, &entry);
+        state::write(file, &out)
+    }
+
+    /// Where `trashed` came from, if lsd moved it to the Trash. Matched by
+    /// name and inode, not the whole path, which may be spelled through a
+    /// symlink (`/var` for `/private/var`).
+    pub fn find(file: &Path, trashed: &Path) -> Option<PathBuf> {
+        let text = state::read(file).ok()?;
+        let id = id(trashed)?;
+        entries(&text)
+            .find(|e| e.id == id && e.trashed.file_name() == trashed.file_name())
+            .map(|e| e.original)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::fs;
+
+        use super::*;
+        use crate::fsops::tests::TempDir;
+
+        #[test]
+        fn knows_only_the_items_it_trashed_while_they_are_there() {
+            let tmp = TempDir::new();
+            let file = tmp.path().join("state/trashed");
+            let trash = tmp.path().join("Trash");
+            fs::create_dir(&trash).unwrap();
+            let (a, b) = (trash.join("a.txt"), trash.join("b"));
+            fs::write(&a, "a").unwrap();
+            fs::create_dir(&b).unwrap();
+            let from = |name: &str| tmp.path().join("docs\tand\nmore").join(name);
+
+            add(&file, &a, &from("a.txt")).unwrap();
+            add(&file, &b, &from("b")).unwrap();
+            assert_eq!(find(&file, &a), Some(from("a.txt")));
+            assert_eq!(find(&file, &b), Some(from("b")));
+
+            // Emptied from the Trash, and another item took its name there:
+            // its entry is not this item's.
+            fs::write(trash.join("other"), "").unwrap();
+            fs::remove_file(&a).unwrap();
+            fs::rename(trash.join("other"), &a).unwrap();
+            assert_eq!(find(&file, &a), None);
+            // Gone from the Trash: dropped on the next change.
+            fs::remove_dir(&b).unwrap();
+            let c = trash.join("c");
+            fs::write(&c, "c").unwrap();
+            add(&file, &c, &from("c")).unwrap();
+            let text = fs::read(&file).unwrap();
+            assert_eq!(entries(&text).count(), 1);
+            assert_eq!(find(&file, &c), Some(from("c")));
+        }
+    }
+}
+
 /// The freedesktop.org Trash spec, version 1.0:
 /// <https://specifications.freedesktop.org/trash-spec/1.0/>
 ///
 /// Built on macOS too when testing, so the format is checked everywhere.
 #[cfg(any(not(target_os = "macos"), test))]
 mod freedesktop {
+    use std::ffi::OsString;
     use std::fs::{self, DirBuilder, File};
     use std::io::{self, Write};
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     use std::path::{Path, PathBuf};
 
-    use super::super::{first_free, numbered, percent_encode, rename_noreplace, split_name};
+    use super::super::{
+        first_free, numbered, percent_decode, percent_encode, rename_noreplace, split_name,
+    };
 
     /// $XDG_DATA_HOME, or ~/.local/share. Tests pass their own folder.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -167,17 +381,48 @@ mod freedesktop {
     /// the item is out again. Anything else is left alone.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn forget(trashed: &Path) {
-        let (Some(files), Some(name)) = (trashed.parent(), trashed.file_name()) else {
-            return;
-        };
-        let (Some(trash_dir), Some(b"files")) =
-            (files.parent(), files.file_name().map(|n| n.as_bytes()))
-        else {
-            return;
-        };
+        if let Some((_, info)) = info_file(trashed) {
+            let _ = fs::remove_file(info);
+        }
+    }
+
+    /// Where an item in `<trash>/files` came from, from its info file.
+    pub fn origin(trashed: &Path) -> Option<PathBuf> {
+        let (trash_dir, info) = info_file(trashed)?;
+        let text = fs::read(info).ok()?;
+        let mut in_group = false;
+        for line in text.split(|&b| b == b'\n').map(<[u8]>::trim_ascii) {
+            if line.starts_with(b"[") {
+                in_group = line == b"[Trash Info]";
+            } else if in_group && let Some(value) = line.strip_prefix(b"Path=") {
+                let path = PathBuf::from(OsString::from_vec(percent_decode(value)?));
+                if path.is_absolute() {
+                    return Some(path);
+                }
+                // Relative to the folder the trash is in: the data folder
+                // for the home trash, the top of the disk for a disk's own
+                // trash, `$top/.Trash-$uid`, or `$top/.Trash/$uid`.
+                let mut base = trash_dir.parent()?;
+                if base.file_name().is_some_and(|n| n == ".Trash") {
+                    base = base.parent()?;
+                }
+                return Some(base.join(path));
+            }
+        }
+        None
+    }
+
+    /// The trash holding `trashed`, which must be in its `files` folder,
+    /// and the item's info file.
+    fn info_file(trashed: &Path) -> Option<(&Path, PathBuf)> {
+        let (files, name) = (trashed.parent()?, trashed.file_name()?);
+        if files.file_name()?.as_bytes() != b"files" {
+            return None;
+        }
+        let trash_dir = files.parent()?;
         let mut info_name = name.to_os_string();
         info_name.push(".trashinfo");
-        let _ = fs::remove_file(trash_dir.join("info").join(info_name));
+        Some((trash_dir, trash_dir.join("info").join(info_name)))
     }
 
     /// Picks the trash for an item on device `dev`: the home trash when it is
@@ -319,6 +564,33 @@ mod freedesktop {
             assert_eq!(fs::read_to_string(&item).unwrap(), "pdf");
             assert!(!info.exists());
             assert!(!trashed.exists());
+        }
+
+        #[test]
+        fn knows_where_items_came_from() {
+            let tmp = crate::fsops::tests::TempDir::new();
+            let data_home = tmp.path().join("data");
+            let item = tmp.path().join("50% off #2.txt");
+            fs::write(&item, "").unwrap();
+            let trashed = trash(&item, &data_home).unwrap();
+            let original = fs::canonicalize(tmp.path()).unwrap().join("50% off #2.txt");
+            assert_eq!(origin(&trashed), Some(original));
+
+            // A disk's own trash keeps paths relative to the top of the disk.
+            let top = tmp.path().join("disk");
+            for trash_dir in [top.join(".Trash-1000"), top.join(".Trash/1000")] {
+                fs::create_dir_all(trash_dir.join("files")).unwrap();
+                fs::create_dir_all(trash_dir.join("info")).unwrap();
+                let info =
+                    "[Trash Info]\nPath=photos/cat%20one.jpg\nDeletionDate=2026-12-01T10:00:00\n";
+                fs::write(trash_dir.join("info/cat one.jpg.trashinfo"), info).unwrap();
+                let trashed = trash_dir.join("files/cat one.jpg");
+                assert_eq!(origin(&trashed), Some(top.join("photos/cat one.jpg")));
+            }
+
+            // No info file, or an item outside a trash's files folder.
+            assert_eq!(origin(&data_home.join("Trash/files/other")), None);
+            assert_eq!(origin(&tmp.path().join("files")), None);
         }
 
         #[test]

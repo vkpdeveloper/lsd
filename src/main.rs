@@ -1,4 +1,6 @@
+mod actions;
 mod archive;
+mod compress;
 mod config;
 mod df;
 mod diacritics;
@@ -6,6 +8,7 @@ mod doc;
 mod editor;
 mod entry;
 mod epub;
+mod fixes;
 mod fmt;
 mod fsops;
 mod git;
@@ -16,13 +19,18 @@ mod kitty;
 mod leaf;
 mod meta;
 mod places;
+mod remote;
 mod rename;
 mod setup;
+mod sftp;
 mod shell;
+mod state;
+mod tags;
 mod term;
 mod thumb;
 mod tui;
 mod view;
+mod zoxide;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -196,7 +204,8 @@ fn main() -> ExitCode {
     let config = config::load();
     cli.configure(&config.prefs);
     let term = Term::detect();
-    if term.tmux_hint {
+    // The browser asks to fix it instead.
+    if term.tmux_hint && !cli.browse(&term) && !fixes::Store::open().dismissed(fixes::PASSTHROUGH) {
         eprintln!("{}", term::TMUX_HINT);
     }
 
@@ -229,8 +238,11 @@ fn main() -> ExitCode {
     }
 
     // The browser shows these itself.
+    if let Some((why, true)) = &config.note {
+        eprintln!("lsd: {why}");
+    }
     for (n, why) in &config.errors {
-        let path = config.file.path().unwrap_or(Path::new("config"));
+        let path = config.file.path().unwrap_or(Path::new("config.toml"));
         eprintln!("lsd: {} line {n}: {why}", path.display());
     }
     match list(&cli, &term) {

@@ -225,6 +225,15 @@ pub fn name(keys: &[Key]) -> String {
 
 /// A trigger from the config: keys apart by `>`, each with its modifiers
 /// before it, joined by `+`. A `>` or `+` where a key goes is that key.
+/// A trigger that can be bound: digits start counts, so keys can't.
+pub fn keys_for(trigger: &str) -> Result<Vec<Key>, String> {
+    let keys = parse(trigger.trim())?;
+    if let Some(d @ '1'..='9') = keys[0].plain() {
+        return Err(format!("{d} starts a count, so it can’t start a key"));
+    }
+    Ok(keys)
+}
+
 pub fn parse(trigger: &str) -> Result<Vec<Key>, String> {
     let mut steps = Vec::new();
     let mut step = String::new();
@@ -342,6 +351,7 @@ pub enum Action {
     Home,
     PickPlace,
     Storage,
+    Zoxide,
     CommandLine,
     Settings,
     Filter,
@@ -370,12 +380,20 @@ pub enum Action {
     RenameMany,
     NewFolder,
     Extract,
+    Compress,
+    CopyTo,
+    /// Picks one of your own actions for the items.
+    Actions,
+    /// One of your own actions, by its place in `Keymap::scripts`.
+    Script(u16),
     Trash,
     EmptyTrash,
+    PutBack,
     Undo,
     Redo,
     Tasks,
     Reveal,
+    Tags,
     ViewIcons,
     ViewList,
     ViewColumns,
@@ -390,6 +408,7 @@ pub enum Action {
     ToggleMouse,
     Sort,
     ReverseSort,
+    ToggleGroups,
     Diff,
     FullDiff,
     Help,
@@ -562,6 +581,7 @@ pub const ACTIONS: &[Info] = &[
         &["g>s"],
     ),
     a(A::Storage, "storage", "Storage", G::Go, &["g>f"]),
+    a(A::Zoxide, "zoxide", "Jump with zoxide", G::Go, &["g>z"]),
     a(
         A::CommandLine,
         "command_line",
@@ -692,6 +712,9 @@ pub const ACTIONS: &[Info] = &[
         G::Files,
         &["X"],
     ),
+    a(A::Compress, "compress", "Compress", G::Files, &["B"]),
+    a(A::CopyTo, "copy_to", "Copy to…", G::Files, &["T"]),
+    a(A::Actions, "actions", "Run an action", G::Files, &["!"]),
     a(
         A::Trash,
         "trash",
@@ -706,6 +729,13 @@ pub const ACTIONS: &[Info] = &[
         G::Files,
         &["E"],
     ),
+    a(
+        A::PutBack,
+        "put_back",
+        "Put back from the Trash",
+        G::Files,
+        &["b"],
+    ),
     a(A::Undo, "undo", "Undo", G::Files, &["u"]),
     a(A::Redo, "redo", "Redo", G::Files, &["ctrl+r"]),
     a(
@@ -716,6 +746,7 @@ pub const ACTIONS: &[Info] = &[
         &["w"],
     ),
     a(A::Reveal, "reveal", super::ui::REVEAL, G::Files, &["O"]),
+    a(A::Tags, "tags", "Tags", G::Files, &["#"]),
     a(A::ViewIcons, "view_icons", "Icons", G::View, &["z>i"]),
     a(A::ViewList, "view_list", "List", G::View, &["z>l"]),
     a(A::ViewColumns, "view_columns", "Columns", G::View, &["z>c"]),
@@ -778,6 +809,13 @@ pub const ACTIONS: &[Info] = &[
         G::View,
         &["S"],
     ),
+    a(
+        A::ToggleGroups,
+        "toggle_groups",
+        "Groups",
+        G::View,
+        &["z>u"],
+    ),
     a(A::Diff, "diff", "Diff", G::View, &["g>d"]),
     a(
         A::FullDiff,
@@ -813,20 +851,35 @@ pub const ACTIONS: &[Info] = &[
     ),
 ];
 
+/// What `info` gives for one of your own actions, which aren't in
+/// `ACTIONS`: no name in `[keys]` and no keys of their own. Their names come
+/// from `Keymap::label`.
+static SCRIPT: Info = a(A::Script(0), "", "Your action", G::Files, &[]);
+
 impl Action {
     pub fn info(self) -> &'static Info {
+        if let Action::Script(_) = self {
+            return &SCRIPT;
+        }
         ACTIONS
             .iter()
             .find(|i| i.action == self)
             .expect("every action is in ACTIONS")
     }
 
+    /// Its label. For one of your own actions, `Keymap::label` has the name.
     pub fn label(self) -> &'static str {
         self.info().label
     }
 
     pub fn from_name(name: &str) -> Option<Action> {
         ACTIONS.iter().find(|i| i.name == name).map(|i| i.action)
+    }
+
+    /// Whether it can do anything here. Jumping needs zoxide, and without
+    /// it the key stays free and lists leave it out.
+    pub fn available(self) -> bool {
+        self != Action::Zoxide || crate::zoxide::command().is_some()
     }
 
     /// `copy` and `cut` wait for a move, as vim's `y` and `d` do.
@@ -853,12 +906,25 @@ pub enum Lookup {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keymap {
     binds: Vec<(Vec<Key>, Action)>,
+    /// Your own actions with keys, which `Action::Script` points into.
+    scripts: Vec<Script>,
+}
+
+/// One of your own actions with a key, from its `[actions."file"]` table.
+#[derive(Clone, Debug, PartialEq)]
+struct Script {
+    keys: Vec<Key>,
+    file: String,
+    name: String,
 }
 
 impl Default for Keymap {
     fn default() -> Keymap {
-        let mut map = Keymap { binds: Vec::new() };
-        for info in ACTIONS {
+        let mut map = Keymap {
+            binds: Vec::new(),
+            scripts: Vec::new(),
+        };
+        for info in ACTIONS.iter().filter(|i| i.action.available()) {
             for trigger in info.keys {
                 let keys = parse(trigger).expect("the default keys parse");
                 map.bind(keys, info.action);
@@ -869,6 +935,52 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    /// The defaults with your own actions' keys, which come before `[keys]`
+    /// and so can be changed there, but are never written there.
+    fn baseline(&self) -> Keymap {
+        let mut map = Keymap::default();
+        for script in &self.scripts {
+            map.bind_script(script.keys.clone(), &script.file, &script.name);
+        }
+        map
+    }
+
+    /// Binds `keys` to your own action in `file`, called `name`.
+    pub fn bind_script(&mut self, keys: Vec<Key>, file: &str, name: &str) {
+        let i = self.scripts.len() as u16;
+        self.scripts.push(Script {
+            keys: keys.clone(),
+            file: file.to_string(),
+            name: name.to_string(),
+        });
+        self.bind(keys, Action::Script(i));
+    }
+
+    /// How your own action in `file` is bound, when it has a key.
+    pub fn scripted(&self, file: &str) -> Option<Action> {
+        let i = self.scripts.iter().position(|s| s.file == file)?;
+        Some(Action::Script(i as u16))
+    }
+
+    /// The file of your own action `action`, when it is one.
+    pub fn script(&self, action: Action) -> Option<&str> {
+        match action {
+            Action::Script(i) => self.scripts.get(usize::from(i)).map(|s| s.file.as_str()),
+            _ => None,
+        }
+    }
+
+    /// What `action` is called, your own actions by their names.
+    pub fn label(&self, action: Action) -> &str {
+        match action {
+            Action::Script(i) => self
+                .scripts
+                .get(usize::from(i))
+                .map_or(action.label(), |s| s.name.as_str()),
+            _ => action.label(),
+        }
+    }
+
     /// Binds `keys` to `action`, freeing what it overlaps as Ghostty does.
     pub fn bind(&mut self, keys: Vec<Key>, action: Action) {
         self.binds.retain(|(t, a)| {
@@ -889,19 +1001,17 @@ impl Keymap {
         self.binds.retain(|(t, _)| t != keys);
     }
 
-    /// One `keybind` value: `trigger=action`, `trigger=unbind` or `clear`.
+    /// One `[keys]` entry: `trigger=action`, `trigger=unbind` or `clear`,
+    /// which frees every key but your own actions'.
     pub fn apply(&mut self, value: &str) -> Result<(), String> {
         if value.trim() == "clear" {
-            self.binds.clear();
+            self.binds.retain(|(_, a)| matches!(a, Action::Script(_)));
             return Ok(());
         }
         let Some((trigger, action)) = value.rsplit_once('=') else {
             return Err(format!("“{value}” isn’t trigger=action"));
         };
-        let keys = parse(trigger.trim())?;
-        if let Some(d @ '1'..='9') = keys[0].plain() {
-            return Err(format!("{d} starts a count, so it can’t start a key"));
-        }
+        let keys = keys_for(trigger)?;
         match action.trim() {
             "unbind" => self.unbind(&keys),
             name => match Action::from_name(name) {
@@ -962,23 +1072,27 @@ impl Keymap {
         next
     }
 
-    /// The `keybind` lines that turn the defaults into this keymap: frees
+    /// The `[keys]` entries that turn the defaults into this keymap: frees
     /// first, then bindings. When those don't give it back exactly, it is
     /// written whole after a `clear`.
     pub fn lines(&self) -> Vec<String> {
-        let defaults = Keymap::default();
+        let baseline = self.baseline();
+        let mine = || {
+            let binds = self.binds.iter();
+            binds.filter(|(_, a)| !matches!(a, Action::Script(_)))
+        };
         let mut lines = Vec::new();
-        for (t, _) in &defaults.binds {
+        for (t, _) in &baseline.binds {
             if self.action(t).is_none() {
                 lines.push(format!("{}=unbind", name(t)));
             }
         }
-        for (t, a) in &self.binds {
-            if !defaults.binds.contains(&(t.clone(), *a)) {
+        for (t, a) in mine() {
+            if !baseline.binds.contains(&(t.clone(), *a)) {
                 lines.push(format!("{}={}", name(t), a.info().name));
             }
         }
-        let mut check = defaults;
+        let mut check = baseline;
         for line in &lines {
             let _ = check.apply(line);
         }
@@ -986,11 +1100,7 @@ impl Keymap {
             return lines;
         }
         let mut whole = vec!["clear".to_string()];
-        whole.extend(
-            self.binds
-                .iter()
-                .map(|(t, a)| format!("{}={}", name(t), a.info().name)),
-        );
+        whole.extend(mine().map(|(t, a)| format!("{}={}", name(t), a.info().name)));
         whole
     }
 
@@ -1008,7 +1118,7 @@ impl Keymap {
         }
         for (t, a) in &self.binds {
             if t.len() < keys.len() && keys.starts_with(t) && !a.operator() {
-                return Some(format!("“{}” already does {}", label(t), a.label()));
+                return Some(format!("“{}” already does {}", label(t), self.label(*a)));
             }
             if keys.len() < t.len() && t.starts_with(keys) && !action.operator() {
                 return Some(format!(
@@ -1161,6 +1271,25 @@ mod tests {
             "taking a key is fine"
         );
         assert!(map.clash(&keys("5"), Action::Home).is_some());
+    }
+
+    #[test]
+    fn your_actions_keys_stay_out_of_the_keys_table() {
+        let mut map = Keymap::default();
+        // `x` cuts the selection by default, and `[keys]` needn’t free it.
+        map.bind_script(keys("x"), "to-png.sh", "Convert to PNG");
+        let png = map.action(&keys("x")).unwrap();
+        assert_eq!(map.script(png), Some("to-png.sh"));
+        assert_eq!(map.label(png), "Convert to PNG");
+        assert_eq!(map.scripted("to-png.sh"), Some(png));
+        assert!(map.lines().is_empty());
+        // `[keys]` can take it back, and `clear` leaves it.
+        let mut taken = map.clone();
+        taken.apply("x=cut_selection").unwrap();
+        assert_eq!(taken.lines(), ["x=cut_selection"]);
+        map.apply("clear").unwrap();
+        assert_eq!(map.action(&keys("x")), Some(png));
+        assert_eq!(map.action(&keys("j")), None);
     }
 
     #[test]

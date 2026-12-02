@@ -104,6 +104,10 @@ impl Archives {
     /// The folder above `dir`, and the name to select there. Above an
     /// archive's top level is the folder holding the archive.
     pub fn up(&self, dir: &Path) -> Option<(PathBuf, String)> {
+        // A server's root is the top: above it is this machine, not its parent.
+        if crate::remote::split(dir).is_some_and(|(_, at)| at == Path::new("/")) {
+            return None;
+        }
         let below = self.archive_at(dir).unwrap_or(dir);
         let name = below.file_name()?.to_string_lossy().into_owned();
         Some((below.parent()?.to_path_buf(), name))
@@ -216,6 +220,9 @@ impl App {
             self.mode = Mode::Extract(Prompt::Stop);
             return;
         }
+        if self.local_only("extract") {
+            return;
+        }
         let Some(e) = self.current() else { return };
         if e.is_dir || archive::kind(&e.name).is_none() {
             self.fail("Select a .zip or .tar archive to extract");
@@ -326,6 +333,16 @@ impl App {
             ));
         }
         inside
+    }
+
+    /// Says so and returns true when the folder shown is on a server, where
+    /// `what` only works on this computer.
+    pub fn local_only(&mut self, what: &str) -> bool {
+        let remote = crate::remote::is_remote(&self.cwd);
+        if remote {
+            self.fail(format!("Can’t {what} on a server"));
+        }
+        remote
     }
 }
 

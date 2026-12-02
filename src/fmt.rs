@@ -87,7 +87,7 @@ impl Local {
 
     /// Days since 1970-01-01 on the calendar (Howard Hinnant's
     /// days_from_civil), so "yesterday" is right across DST changes.
-    fn day_number(self) -> i64 {
+    pub(crate) fn day_number(self) -> i64 {
         let (m, d) = (i64::from(self.month), i64::from(self.day));
         let y = if m <= 2 { self.year - 1 } else { self.year };
         let era = y.div_euclid(400);

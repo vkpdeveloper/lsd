@@ -19,6 +19,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::app::{self, App, Hit, Loc, View};
+use super::groups::GroupBy;
 use super::storage;
 use super::theme::Theme;
 use super::ui::{self, text};
@@ -55,6 +56,7 @@ struct Tab {
     scroll: usize,
     view: View,
     sort: Sort,
+    group: GroupBy,
     hidden: bool,
     filter: String,
     search: String,
@@ -146,6 +148,7 @@ fn save(app: &mut App) -> Tab {
         scroll: app.scroll,
         view: app.view,
         sort: app.sort,
+        group: app.group,
         hidden: app.hidden,
         filter: app.filter.clone(),
         search: app.search.clone(),
@@ -175,6 +178,7 @@ fn restore(app: &mut App, tab: Tab) {
     }
     app.sort = tab.sort;
     app.view = tab.view;
+    app.group = tab.group;
     app.hidden = tab.hidden;
     app.back = tab.back;
     app.fwd = tab.fwd;

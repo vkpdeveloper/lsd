@@ -23,8 +23,12 @@ pub enum PlaceKind {
     Root,
     Volume,
     Trash,
+    /// A tag in the sidebar: its files, found anywhere.
+    Tag,
     /// A recent folder.
     Folder,
+    /// A host in `~/.ssh/config`.
+    Server,
     /// What fills the disk: a view of the browser's own, not a folder.
     Storage,
 }
@@ -118,11 +122,7 @@ pub fn visit(recent: &mut Vec<Place>, dir: &Path) {
             out.push(b'\n');
         }
         // Renamed into place, so quitting mid-write never leaves half a list.
-        let tmp = file.with_extension(std::process::id().to_string());
-        let _ = file.parent().map(fs::create_dir_all);
-        if fs::write(&tmp, out).is_ok() {
-            let _ = fs::rename(&tmp, &file);
-        }
+        let _ = crate::state::write(&file, &out);
     });
 }
 
@@ -132,11 +132,7 @@ fn recent_file() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| home_dir().map(|home| home.join(".local/state")))?;
-    Some(state.join("lsd/recent"))
+    crate::state::dir().map(|dir| dir.join("recent"))
 }
 
 /// The absolute paths in a list saved by `visit`, one per line.

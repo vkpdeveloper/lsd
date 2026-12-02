@@ -14,6 +14,8 @@ use ratatui::widgets::{Clear, Widget};
 use super::app::{self, App, Clip, Hit, Mode};
 use super::db;
 use super::git;
+use super::groups::{Group, Heights, Layout, Row};
+use super::tags;
 use super::theme::Theme;
 use super::ui::{
     Ctx, centered, fill, glyph, glyph_in, keys_at, keys_width, rename_field, text, text_right,
@@ -74,6 +76,15 @@ fn gutter(buf: &mut Buffer, x: u16, y: u16, selected: bool, dot: Option<Style>, 
     }
     if let Some(dot) = dot {
         text(buf, x + 1, y, "●", 1, dot);
+    }
+}
+
+/// Columns a name's tag dots take, with the space before them.
+fn tags_width(colors: &[crate::tags::Color]) -> u16 {
+    if colors.is_empty() {
+        0
+    } else {
+        colors.len() as u16 + 1
     }
 }
 
@@ -144,31 +155,50 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         tile_h,
     );
     app.grid_cols = g.cols;
-    app.page = g.cols * g.rows;
     let n = app.visible.len();
-    let total_rows = n.div_ceil(g.cols);
+    let layout = Layout::new(&app.groups, n, g.cols);
+    // A header is its line and a blank one before the pictures.
+    let h = Heights {
+        head: 2,
+        items: tile_h.into(),
+    };
+    let lines = inner.height.into();
     app.scroll = if app.follow {
-        app::follow(app.scroll, app.sel / g.cols, g.rows, total_rows)
+        layout.follow(app.scroll, layout.place(app.sel).0, lines, h)
     } else {
-        app.scroll.min(total_rows.saturating_sub(g.rows))
+        app.scroll.min(layout.last_top(lines, h))
     };
     app.follow = false;
+    let fit = layout.fit(app.scroll, lines, h);
+    app.page = g.cols * fit;
+
+    // Where each item on screen goes, drawing the headers between them.
+    let mut tiles = Vec::new();
+    let mut y = inner.y;
+    for r in app.scroll..app.scroll + fit {
+        match layout.row(r) {
+            Some(Row::Head(group)) => {
+                heading(buf, Rect { y, ..inner }, group, cx.th);
+                y += h.head as u16;
+            }
+            Some(Row::Items { items, .. }) => {
+                for (col, i) in items.enumerate() {
+                    let x = inner.x + col as u16 * g.tile_w;
+                    tiles.push((i, Rect::new(x, y, g.tile_w, tile_h)));
+                }
+                y += tile_h;
+            }
+            None => break,
+        }
+    }
 
     let list = app.list.clone();
     let px = cx.pics.px((box_w, box_h));
-    let first = app.scroll * g.cols;
-    let end = (first + g.cols * g.rows).min(n);
+    let end = tiles.last().map_or(0, |&(i, _)| i + 1);
     let mut field = None;
     let dots = Dots::new(&app.marks, app.clip.as_ref(), cx.th);
-    for i in first..end {
+    for (i, tile) in tiles {
         let e = &list.entries[app.visible[i]];
-        let (row, col) = ((i - first) / g.cols, (i - first) % g.cols);
-        let tile = Rect::new(
-            inner.x + col as u16 * g.tile_w,
-            inner.y + row as u16 * tile_h,
-            g.tile_w,
-            tile_h,
-        );
         let selected = i == app.sel;
         let th = cx.th;
 
@@ -190,11 +220,28 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 .clamp(inner.x, inner.right() - w);
             field = Some(Rect::new(x, y, w, 1));
         } else {
-            for (k, line) in fmt::label_lines(&e.name, label_w as usize - 2)
-                .iter()
-                .enumerate()
-            {
-                let w = fmt::width(line) as u16;
+            // Tag dots end the label: after its last line when they fit,
+            // else on a line of their own under a one-line name.
+            let tagged = app.tags.dots(&e.path);
+            let n = tagged.len() as u16;
+            let max = label_w as usize - 2;
+            let mut lines = fmt::label_lines(&e.name, max);
+            let crowded = lines
+                .last()
+                .is_some_and(|line| fmt::width(line) + tags_width(&tagged) as usize > max);
+            if crowded && lines.len() == 1 {
+                lines.push(String::new());
+            } else if crowded {
+                lines[1] = fmt::ellipsize_middle(&lines[1], max - tags_width(&tagged) as usize);
+            }
+            for (k, line) in lines.iter().enumerate() {
+                let text_w = fmt::width(line) as u16;
+                let dots_w = if k + 1 == lines.len() && n > 0 {
+                    n + u16::from(text_w > 0)
+                } else {
+                    0
+                };
+                let w = text_w + dots_w;
                 let x = tile.x + (tile.width - w) / 2;
                 let y = y + k as u16;
                 let style = if selected {
@@ -205,7 +252,11 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 } else {
                     Style::new()
                 };
-                text(buf, x, y, line, w, style);
+                text(buf, x, y, line, text_w, style);
+                if dots_w > 0 {
+                    let base = if selected { th.sel } else { Style::new() };
+                    tags::dots(buf, x + w - n, y, &tagged, base, th);
+                }
             }
         }
         app.hits.push((tile, Hit::Item(i)));
@@ -219,6 +270,24 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 .prefetch(&list.entries[app.visible[i]], px, ThumbMode::Icon);
         }
     }
+}
+
+/// A group's header: its name, how many items, then a faint rule to the
+/// edge, all on the first line of `area`.
+fn heading(buf: &mut Buffer, area: Rect, group: &Group, th: &Theme) {
+    let (y, right) = (area.y, area.right());
+    let room = |x: u16| right.saturating_sub(x);
+    let x = text(
+        buf,
+        area.x,
+        y,
+        &group.name,
+        room(area.x),
+        th.dim.patch(BOLD),
+    );
+    let x = text(buf, x + 2, y, &group.len.to_string(), room(x + 2), th.faint);
+    let rule = "─".repeat(room(x + 1).into());
+    text(buf, x + 1, y, &rule, room(x + 1), th.faint);
 }
 
 fn edit_width(text: &[char]) -> u16 {
@@ -372,10 +441,12 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let page = body.height as usize;
     let n = app.visible.len();
     app.page = page;
+    let layout = Layout::new(&app.groups, n, 1);
+    let h = Heights { head: 1, items: 1 };
     app.scroll = if app.follow {
-        app::follow(app.scroll, app.sel, page, n)
+        layout.follow(app.scroll, layout.place(app.sel).0, page, h)
     } else {
-        app.scroll.min(n.saturating_sub(page))
+        app.scroll.min(layout.last_top(page, h))
     };
     app.follow = false;
 
@@ -383,15 +454,28 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let images = cx.pics.images();
     let px = cx.pics.px((2, 1));
     let dots = Dots::new(&app.marks, app.clip.as_ref(), th);
-    for r in 0..page.min(n.saturating_sub(app.scroll)) {
-        let i = app.scroll + r;
+    let mut end = 0;
+    for r in 0..page {
         let row = Rect::new(area.x, body.y + r as u16, area.width, 1);
+        // A header lines up with the icons; each group's stripes start
+        // afresh under it.
+        let (i, nth) = match layout.row(app.scroll + r) {
+            Some(Row::Items { items, nth }) => (items.start, nth),
+            Some(Row::Head(group)) => {
+                let x = area.x + GUTTER + 1;
+                let at = Rect::new(x, row.y, area.right().saturating_sub(x + 1), 1);
+                heading(buf, at, group, th);
+                continue;
+            }
+            None => break,
+        };
+        end = i + 1;
         let e = &list.entries[app.visible[i]];
         let selected = i == app.sel;
         // Stripes end with the items, so the space below stays plain.
         let surface = if selected {
             th.sel
-        } else if i % 2 == 1 {
+        } else if nth % 2 == 1 {
             th.stripe
         } else {
             Style::new()
@@ -409,9 +493,11 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             }
             _ => {
                 let look = git::look(cx.git.as_deref(), &e.path);
+                let tagged = app.tags.dots(&e.path);
                 let room = cols
                     .name
-                    .saturating_sub(if look.badge.is_some() { 2 } else { 0 });
+                    .saturating_sub(if look.badge.is_some() { 2 } else { 0 })
+                    .saturating_sub(tags_width(&tagged));
                 let name = fmt::ellipsize_middle(&e.name, room as usize);
                 let style = if selected {
                     th.sel.patch(BOLD)
@@ -420,10 +506,12 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 } else {
                     Style::new()
                 };
-                let end = text(buf, x0, y, &name, room, style);
+                let mut end = text(buf, x0, y, &name, room, style);
                 if let Some((badge, style)) = look.badge {
-                    text(buf, end + 1, y, badge, 1, style);
+                    end = text(buf, end + 1, y, badge, 1, style);
                 }
+                let base = if selected { th.sel } else { Style::new() };
+                tags::dots(buf, end + 1, y, &tagged, base, th);
             }
         }
         if cols.date > 0 {
@@ -445,7 +533,6 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         app.hits.push((row, Hit::Item(i)));
     }
     if images {
-        let end = (app.scroll + page).min(n);
         for i in end..(end + page).min(n) {
             cx.load
                 .prefetch(&list.entries[app.visible[i]], px, ThumbMode::Icon);
@@ -502,7 +589,7 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         && let Some(list) = app.dir(parent)
     {
         let name = Some(name.as_str());
-        column(buf, cx, parent_rect, &list, app.hidden, name, &mut app.hits);
+        column(buf, cx, parent_rect, &list, name, app);
     }
 
     // This folder, with a gutter for the selection's edge and the dots.
@@ -530,7 +617,8 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             width: row.width.saturating_sub(GUTTER),
             ..row
         };
-        column_row(buf, cx, item, e, style);
+        let tagged = app.tags.dots(&e.path);
+        column_row(buf, cx, item, e, style, &tagged);
         if let Mode::Rename(rn) = &app.mode
             && rn.path == e.path
         {
@@ -565,7 +653,7 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             app.dirs.get(&e.path).cloned()
         };
         if let Some(list) = list
-            && !column(buf, cx, child, &list, app.hidden, None, &mut app.hits)
+            && !column(buf, cx, child, &list, None, app)
         {
             centered(buf, child, "Empty folder", th.faint);
         }
@@ -585,10 +673,10 @@ fn column(
     cx: &mut Ctx,
     area: Rect,
     list: &Listing,
-    hidden: bool,
     highlight: Option<&str>,
-    hits: &mut Vec<(Rect, Hit)>,
+    app: &mut App,
 ) -> bool {
+    let hidden = app.hidden;
     let rows = || list.entries.iter().filter(|e| hidden || !e.is_hidden());
     let page = area.height as usize;
     // Names, not paths: comparing paths goes component by component, and in
@@ -608,15 +696,24 @@ fn column(
         } else {
             Style::new()
         };
-        column_row(buf, cx, row, e, s);
-        hits.push((row, Hit::Reveal(e.path.clone())));
+        let tagged = app.tags.dots(&e.path);
+        column_row(buf, cx, row, e, s, &tagged);
+        app.hits.push((row, Hit::Reveal(e.path.clone())));
     }
     rows().next().is_some()
 }
 
-/// An item in a column: icon, name, its git badge right after the name, and
-/// an arrow at the end when it is a folder. A highlighted name is bold.
-fn column_row(buf: &mut Buffer, cx: &mut Ctx, row: Rect, e: &Entry, style: Style) {
+/// An item in a column: icon, name, its git badge right after the name, its
+/// tags, and an arrow at the end when it is a folder. A highlighted name is
+/// bold.
+fn column_row(
+    buf: &mut Buffer,
+    cx: &mut Ctx,
+    row: Rect,
+    e: &Entry,
+    style: Style,
+    tagged: &[crate::tags::Color],
+) {
     let th = cx.th;
     fill(buf, row, style);
     let bg = Theme::bg_of(style);
@@ -625,7 +722,7 @@ fn column_row(buf: &mut Buffer, cx: &mut Ctx, row: Rect, e: &Entry, style: Style
     let look = git::look(cx.git.as_deref(), &e.path);
     let highlighted = style != Style::new();
     let badge_w = if look.badge.is_some() { 2 } else { 0 };
-    let name_w = row.width.saturating_sub(7 + badge_w);
+    let name_w = row.width.saturating_sub(7 + badge_w + tags_width(tagged));
     let name = fmt::ellipsize_middle(&e.name, name_w as usize);
     let name_style = if highlighted {
         style.patch(BOLD)
@@ -634,10 +731,11 @@ fn column_row(buf: &mut Buffer, cx: &mut Ctx, row: Rect, e: &Entry, style: Style
     } else {
         Style::new()
     };
-    let end = text(buf, row.x + 4, row.y, &name, name_w, name_style);
+    let mut end = text(buf, row.x + 4, row.y, &name, name_w, name_style);
     if let Some((badge, badge_style)) = look.badge {
-        text(buf, end + 1, row.y, badge, 1, badge_style);
+        end = text(buf, end + 1, row.y, badge, 1, badge_style);
     }
+    tags::dots(buf, end + 1, row.y, tagged, style, th);
     if folder {
         let arrow = if highlighted { style } else { th.dim };
         text(buf, row.right().saturating_sub(2), row.y, "›", 1, arrow);
@@ -689,9 +787,14 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 );
             }
             _ => {
-                let name = fmt::ellipsize_middle(&e.name, area.width as usize - 4);
+                let tagged = app.tags.dots(&e.path);
+                let tags_w = tags_width(&tagged);
+                let room = (area.width - 4).saturating_sub(tags_w);
+                let name = fmt::ellipsize_middle(&e.name, room as usize);
                 let w = fmt::width(&name) as u16;
-                text(buf, area.x + (area.width - w) / 2, y, &name, w, BOLD);
+                let x = area.x + (area.width - w - tags_w) / 2;
+                let end = text(buf, x, y, &name, w, BOLD);
+                tags::dots(buf, end + 1, y, &tagged, Style::new(), th);
             }
         }
     }
@@ -715,9 +818,11 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         tile_icon(buf, cx, icon, e, i == app.sel, px);
         let look = git::look(cx.git.as_deref(), &e.path);
         tile_marks(buf, icon, dots.get(&e.path), look.badge);
-        let label = fmt::ellipsize_middle(&e.name, tile_w as usize - 2);
+        let tagged = app.tags.dots(&e.path);
+        let tags_w = tags_width(&tagged);
+        let label = fmt::ellipsize_middle(&e.name, (tile_w - 2 - tags_w) as usize);
         let w = fmt::width(&label) as u16;
-        let x = tile.x + (tile_w - w) / 2;
+        let x = tile.x + (tile_w - w - tags_w) / 2;
         let y = icon.bottom();
         let style = if i == app.sel {
             th.sel.patch(BOLD)
@@ -726,7 +831,9 @@ pub fn gallery(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         } else {
             th.dim
         };
-        text(buf, x, y, &label, w, style);
+        let end = text(buf, x, y, &label, w, style);
+        let base = if i == app.sel { th.sel } else { Style::new() };
+        tags::dots(buf, end + 1, y, &tagged, base, th);
         app.hits.push((tile, Hit::Item(i)));
     }
 }
@@ -944,7 +1051,21 @@ fn details(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx)
     text(buf, area.x, y, &sub, area.width, th.dim);
     y += 2;
 
-    let facts = facts(e, info.as_deref(), cx.git.as_deref());
+    let mut facts = facts(e, info.as_deref(), cx.git.as_deref());
+    let tags = app.tags.names(&e.path);
+    if !tags.is_empty() {
+        let short = match tags.len() {
+            1 => None,
+            n => Some(format!("{n} tags")),
+        };
+        facts.insert(
+            0,
+            Fact {
+                short,
+                ..Fact::new("Tags", tags.join(", "))
+            },
+        );
+    }
     let (col, mut rows) = fit_facts(&facts, area.width);
     rows.truncate(area.bottom().saturating_sub(y + CONTENT_MIN) as usize);
     let top = area.bottom() - rows.len() as u16;
@@ -1188,7 +1309,7 @@ pub fn look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &mut Ctx
     }
     if e.is_dir {
         if let Some(list) = app.dir(&e.path)
-            && !column(buf, cx, area, &list, app.hidden, None, &mut app.hits)
+            && !column(buf, cx, area, &list, None, app)
         {
             centered(buf, area, "Empty folder", cx.th.faint);
         }

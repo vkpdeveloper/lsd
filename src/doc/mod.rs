@@ -64,7 +64,7 @@ pub fn load(entry: &Entry) -> Option<(Kind, String, bool)> {
 
 /// How much of a file a preview reads. JSON cut short here can't be laid out
 /// pretty, so it shows as colored source instead.
-const PREVIEW_BYTES: usize = 256 << 10;
+pub const PREVIEW_BYTES: usize = 256 << 10;
 const MARKDOWN_PREVIEW_BYTES: usize = 32 << 10;
 
 /// The first `rows` lines of a text file laid out `width` wide, for the

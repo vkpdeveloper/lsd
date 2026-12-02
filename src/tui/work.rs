@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::Event;
 
 use crate::doc::{self, Line};
 use crate::entry::{self, Entry, Sort};
+use crate::glyph::Class;
 use crate::halfblock;
 use crate::meta::{self, Info};
+use crate::remote;
 use crate::thumb::{Mode, Thumb, Thumbnailer};
 
 pub type Grid = Vec<Vec<halfblock::Cell>>;
@@ -46,6 +48,17 @@ pub enum Msg {
     Task(u64, super::tasks::Event),
     /// What emptying the Trash would free.
     TrashSize(u64),
+    /// A local copy of a remote file, for its preview.
+    Fetched(FetchKey, Option<PathBuf>),
+    /// Connected to a host, or not: where its login folder is. True when
+    /// the Copy to… picker asked, not the sidebar.
+    Connected(String, Result<PathBuf, std::io::Error>, bool),
+    /// Listing a remote folder needs a password or a new host key, which
+    /// ssh asks for once it has the terminal.
+    SignIn(String, PathBuf),
+    /// A remote file's local copy, to open: the remote path, the copy, and
+    /// whether it opens in the default app.
+    Opened(PathBuf, PathBuf, bool),
 }
 
 /// A folder's entries, hidden ones included, sorted by `sort`.
@@ -65,21 +78,35 @@ impl Listing {
     }
 }
 
-pub fn read_listing(path: &Path, sort: Sort) -> Result<Listing, String> {
+fn list(path: &Path) -> std::io::Result<(Vec<Entry>, Option<SystemTime>)> {
+    if remote::is_remote(path) {
+        return remote::read_dir(path);
+    }
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let mut entries = entry::read_dir(path, true).map_err(|e| crate::fsops::describe(&e))?;
-    entry::sort(&mut entries, sort);
-    Ok(Listing {
-        entries,
-        mtime,
-        sort,
-    })
+    Ok((entry::read_dir(path, true)?, mtime))
 }
 
 pub fn load_dir(tx: &Sender<Msg>, path: PathBuf, sort: Sort) {
     let tx = tx.clone();
     std::thread::spawn(move || {
-        let result = read_listing(&path, sort);
+        let result = list(&path);
+        // Signing in takes the terminal, which only the UI thread can give.
+        if let Err(err) = &result
+            && remote::needs_sign_in(err)
+            && let Some(host) = remote::host(&path)
+        {
+            let _ = tx.send(Msg::SignIn(host.to_string(), path.clone()));
+        }
+        let result = result
+            .map(|(mut entries, mtime)| {
+                entry::sort(&mut entries, sort);
+                Listing {
+                    entries,
+                    mtime,
+                    sort,
+                }
+            })
+            .map_err(|e| crate::fsops::describe(&e));
         let _ = tx.send(Msg::Dir(path, result));
     });
 }
@@ -140,6 +167,15 @@ struct TextKey {
     reveal: bool,
 }
 
+/// A local copy of a remote file: all of it, or only its start.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FetchKey {
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    whole: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InfoKey {
     path: PathBuf,
@@ -159,6 +195,7 @@ enum Job {
     Thumb(ThumbKey, Entry),
     Half(HalfKey),
     Info(InfoKey, Entry),
+    Fetch(FetchKey, Entry),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -166,6 +203,7 @@ enum JobKey {
     Thumb(ThumbKey),
     Half(HalfKey),
     Info(InfoKey),
+    Fetch(FetchKey),
 }
 
 impl Job {
@@ -174,6 +212,7 @@ impl Job {
             Job::Thumb(k, _) => JobKey::Thumb(k.clone()),
             Job::Half(k) => JobKey::Half(k.clone()),
             Job::Info(k, _) => JobKey::Info(k.clone()),
+            Job::Fetch(k, _) => JobKey::Fetch(k.clone()),
         }
     }
 }
@@ -222,6 +261,10 @@ fn worker(shared: Shared, thumbs: Thumbnailer, tx: Sender<Msg>, reserved: bool) 
                 Msg::Half(k, grid)
             }
             Job::Info(k, e) => Msg::Info(k, meta::info(&e)),
+            Job::Fetch(k, e) => {
+                let limit = (!k.whole).then_some(remote::HEAD);
+                Msg::Fetched(k, remote::fetch(&e, limit).ok())
+            }
         };
         if let Ok(mut q) = lock.lock() {
             q.busy.remove(&key);
@@ -231,6 +274,19 @@ fn worker(shared: Shared, thumbs: Thumbnailer, tx: Sender<Msg>, reserved: bool) 
         }
     }
 }
+
+/// A remote file's local copy, which previews read in its place.
+enum Copy {
+    Ready(Entry),
+    Pending,
+    Failed,
+}
+
+/// Remote pictures up to this size are fetched whole for their thumbnails.
+const FETCH_PICTURES: u64 = 20 << 20;
+
+/// A failed fetch is tried again after this long, say once signed in.
+const RETRY_FETCH: Duration = Duration::from_secs(10);
 
 pub enum Lookup {
     Ready(Thumb),
@@ -255,6 +311,8 @@ pub struct Loader {
     infos: HashMap<InfoKey, Rc<Info>>,
     texts: HashMap<TextKey, Option<Rc<[Line]>>>,
     texts_used: HashSet<TextKey>,
+    /// Local copies of remote files, or when fetching one failed.
+    fetched: HashMap<FetchKey, Result<PathBuf, Instant>>,
     warmed: bool,
     redraw: bool,
     wanted: Vec<(u8, Job)>,
@@ -293,6 +351,7 @@ impl Loader {
             infos: HashMap::new(),
             texts: HashMap::new(),
             texts_used: HashSet::new(),
+            fetched: HashMap::new(),
             warmed: false,
             redraw: false,
             wanted: Vec::new(),
@@ -302,6 +361,15 @@ impl Loader {
     }
 
     pub fn thumb(&mut self, e: &Entry, px: u32, mode: Mode, prio: u8) -> Lookup {
+        // A remote picture is drawn from its local copy. Anything else on a
+        // server gets its type's icon, once drawing it here has failed.
+        if remote::is_remote(&e.path) && pictured(e) {
+            match self.local(e, true, prio) {
+                Copy::Ready(copy) => return self.thumb(&copy, px, mode, prio),
+                Copy::Pending => return Lookup::Pending,
+                Copy::Failed => {}
+            }
+        }
         let key = ThumbKey::new(e, px, mode);
         if let Some(t) = self.thumbs.get(&key) {
             return match t {
@@ -323,6 +391,12 @@ impl Loader {
 
     /// Queues a thumbnail that is not on screen yet, at the lowest priority.
     pub fn prefetch(&mut self, e: &Entry, px: u32, mode: Mode) {
+        if remote::is_remote(&e.path) {
+            if pictured(e) {
+                self.local(e, true, PRIO_AHEAD);
+            }
+            return;
+        }
         let key = ThumbKey::new(e, px, mode);
         if !self.thumbs.contains_key(&key) {
             self.want(PRIO_AHEAD, Job::Thumb(key, e.clone()));
@@ -348,6 +422,20 @@ impl Loader {
     /// when it is not text. Built right here, on the UI thread: only one
     /// screen gets colored, once per file, and that takes a millisecond or two.
     pub fn text(&mut self, e: &Entry, cols: u16, rows: u16) -> Option<Rc<[Line]>> {
+        if remote::is_remote(&e.path) {
+            // Only the start of the file comes over, and only of one that
+            // may be text.
+            if !matches!(
+                crate::glyph::class(e),
+                Class::Code | Class::Text | Class::Other
+            ) {
+                return None;
+            }
+            return match self.local(e, false, PRIO_PREVIEW) {
+                Copy::Ready(copy) => self.text(&copy, cols, rows),
+                Copy::Pending | Copy::Failed => None,
+            };
+        }
         let key = TextKey {
             path: e.path.clone(),
             modified: e.modified,
@@ -371,8 +459,39 @@ impl Loader {
         if let Some(info) = self.infos.get(&key) {
             return Some(info.clone());
         }
+        // What a remote item is comes from its name; nothing more is read.
+        if remote::is_remote(&e.path) {
+            let info = Rc::new(Info {
+                kind: meta::kind(e),
+                ..Info::default()
+            });
+            self.infos.insert(key, info.clone());
+            return Some(info);
+        }
         self.want(PRIO_INFO, Job::Info(key, e.clone()));
         None
+    }
+
+    /// A remote file's local copy: its start, or with `whole` all of it.
+    /// Asked for at `prio` when it isn't here.
+    fn local(&mut self, e: &Entry, whole: bool, prio: u8) -> Copy {
+        let key = FetchKey {
+            path: e.path.clone(),
+            size: e.size,
+            modified: e.modified,
+            whole,
+        };
+        match self.fetched.get(&key) {
+            Some(Ok(path)) => Copy::Ready(Entry {
+                path: path.clone(),
+                ..e.clone()
+            }),
+            Some(Err(at)) if at.elapsed() < RETRY_FETCH => Copy::Failed,
+            _ => {
+                self.want(prio, Job::Fetch(key, e.clone()));
+                Copy::Pending
+            }
+        }
     }
 
     /// Asks for `job` this frame. Asked twice, it keeps the more urgent
@@ -419,6 +538,9 @@ impl Loader {
         if self.infos.len() > 2_000 {
             self.infos.clear();
         }
+        if self.fetched.len() > 2_000 {
+            self.fetched.clear();
+        }
         let used = std::mem::take(&mut self.halves_used);
         if self.halves.len() > 24 {
             self.halves.retain(|k, _| used.contains(k));
@@ -447,6 +569,11 @@ impl Loader {
                 self.infos.insert(key, Rc::new(info));
                 None
             }
+            Msg::Fetched(key, local) => {
+                self.note(JobKey::Fetch(key.clone()));
+                self.fetched.insert(key, local.ok_or_else(Instant::now));
+                None
+            }
             Msg::DbPreview(key, look) => {
                 self.db.store(key, look);
                 self.redraw = true;
@@ -468,4 +595,14 @@ impl Loader {
             .get(&key)
             .is_some_and(|&prio| prio < PRIO_AHEAD);
     }
+}
+
+/// Whether a remote file's picture is worth fetching it whole for.
+fn pictured(e: &Entry) -> bool {
+    !e.is_dir
+        && e.size <= FETCH_PICTURES
+        && matches!(
+            crate::thumb::class_of(&e.ext()),
+            Some(crate::thumb::Class::Image | crate::thumb::Class::Pdf)
+        )
 }

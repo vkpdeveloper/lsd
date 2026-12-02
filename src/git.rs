@@ -27,6 +27,10 @@ pub type Stamp = [Option<SystemTime>; 3];
 
 impl Repo {
     pub fn find(dir: &Path) -> Option<Repo> {
+        // Its ancestors end at this machine's root, not the server's.
+        if crate::remote::is_remote(dir) {
+            return None;
+        }
         for root in dir.ancestors() {
             let dot = root.join(".git");
             let Ok(meta) = std::fs::metadata(&dot) else {

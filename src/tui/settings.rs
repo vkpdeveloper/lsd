@@ -19,7 +19,7 @@ use super::keymap::{self, ACTIONS, Action, Key, Keymap};
 use super::theme::Theme;
 use super::ui::{fill, keys_at, text, text_right};
 use crate::config::{self, Loaded, Opt, Prefs};
-use crate::{editor, fmt, fsops};
+use crate::{editor, fmt};
 
 /// A row that can be picked: a setting, or an action and its keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,12 @@ fn rows() -> Vec<Row> {
     Opt::ALL
         .into_iter()
         .map(Row::Opt)
-        .chain(ACTIONS.iter().map(|i| Row::Keys(i.action)))
+        .chain(
+            ACTIONS
+                .iter()
+                .filter(|i| i.action.available())
+                .map(|i| Row::Keys(i.action)),
+        )
         .collect()
 }
 
@@ -119,12 +124,25 @@ pub fn open(app: &mut App) {
 
 /// Puts the config to use as the browser starts. Hidden files, the sort and
 /// the icons come through `main`, where the command line can change them.
-pub fn configure(app: &mut App, loaded: Loaded) {
+pub fn configure(app: &mut App, mut loaded: Loaded) {
+    let note = loaded.note.take();
     let errors = take(app, loaded);
-    for opt in [Opt::View, Opt::Preview, Opt::Sidebar, Opt::Mouse] {
+    for opt in [
+        Opt::View,
+        Opt::Group,
+        Opt::Preview,
+        Opt::Sidebar,
+        Opt::Mouse,
+    ] {
         apply(app, opt);
     }
     report(app, &errors, None);
+    // That the old file moved, said once.
+    if let Some((text, error)) = note
+        && errors.is_empty()
+    {
+        say(app, text, error);
+    }
 }
 
 /// After the editor closes on the file: reads it again and puts what
@@ -135,7 +153,7 @@ pub fn edited(app: &mut App, result: Result<(), String>) {
     }
     let path = app.config.path().map(Path::to_path_buf);
     let before = app.prefs;
-    let errors = take(app, config::read(config::File::read(path)));
+    let errors = take(app, config::read(path));
     for opt in Opt::ALL {
         if before.get(opt) != app.prefs.get(opt) {
             apply(app, opt);
@@ -144,11 +162,22 @@ pub fn edited(app: &mut App, result: Result<(), String>) {
     report(app, &errors, Some("Reloaded the config"));
 }
 
-/// Takes the keys, settings and lines of `loaded`. Returns what is wrong in
-/// it, by line.
+/// Takes the keys, settings, actions and text of `loaded`. Returns what is
+/// wrong in it, by line.
 fn take(app: &mut App, loaded: Loaded) -> Vec<(usize, String)> {
     let mut errors = loaded.errors;
+    let file = loaded.file.path();
+    app.actions.dir = file.and_then(Path::parent).map(|dir| dir.join("actions"));
+    app.actions.config = loaded.actions;
+    app.actions.refresh();
+    // Your actions' keys first, so `[keys]` can change them.
     let mut map = Keymap::default();
+    for (n, file, trigger) in &loaded.action_keys {
+        match keymap::keys_for(trigger) {
+            Ok(keys) => map.bind_script(keys, file, app.actions.name_of(file)),
+            Err(why) => errors.push((*n, why)),
+        }
+    }
     for (n, value) in &loaded.keybinds {
         if let Err(why) = map.apply(value) {
             errors.push((*n, why));
@@ -194,10 +223,7 @@ fn say(app: &mut App, text: impl Into<String>, error: bool) {
 fn apply(app: &mut App, opt: Opt) {
     let p = app.prefs;
     match opt {
-        Opt::View => {
-            app.view = p.view;
-            app.follow = true;
-        }
+        Opt::View => app.set_view(p.view),
         Opt::Hidden => {
             if app.hidden != p.hidden {
                 app.toggle_hidden();
@@ -215,6 +241,7 @@ fn apply(app: &mut App, opt: Opt) {
             app.sort.dirs_first = p.folders_first;
             app.resort();
         }
+        Opt::Group => app.set_group(p.group),
         Opt::Preview => app.preview = p.preview,
         Opt::Sidebar => app.sidebar = p.sidebar,
         Opt::Mouse => app.mouse = p.mouse,
@@ -333,7 +360,8 @@ fn bind(app: &mut App, action: Action, rec: Recording) {
     }
     save_keys(app);
     if let Some(had) = had {
-        let text = format!("“{shown}” now does {}, not {}", action.label(), had.label());
+        let had = app.keymap.label(had);
+        let text = format!("“{shown}” now does {}, not {had}", action.label());
         say(app, text, false);
     }
 }
@@ -359,7 +387,7 @@ fn reset(app: &mut App, row: Row) {
         Row::Opt(opt) => {
             app.prefs.set(opt, Prefs::default().get(opt));
             apply(app, opt);
-            app.config.set(opt.name(), &[]);
+            app.config.set(opt, None);
             return save(app);
         }
         Row::Keys(action) => action,
@@ -385,11 +413,8 @@ fn reset(app: &mut App, row: Row) {
     }
     save_keys(app);
     if let Some((shown, other)) = taken {
-        let text = format!(
-            "“{shown}” now does {}, not {}",
-            action.label(),
-            other.label()
-        );
+        let other = app.keymap.label(other);
+        let text = format!("“{shown}” now does {}, not {other}", action.label());
         say(app, text, false);
     }
 }
@@ -401,26 +426,19 @@ fn change(app: &mut App, opt: Opt, by: isize) {
     app.prefs.set(opt, i as usize);
     apply(app, opt);
     // A setting back at its default leaves the file.
-    let value: Vec<String> = app
-        .prefs
-        .written(opt)
-        .map(String::from)
-        .into_iter()
-        .collect();
-    app.config.set(opt.name(), &value);
+    app.config.set(opt, app.prefs.written(opt));
     save(app);
 }
 
 fn save_keys(app: &mut App) {
     let lines = app.keymap.lines();
-    app.config.set("keybind", &lines);
+    app.config.set_keys(&lines);
     save(app);
 }
 
 fn save(app: &mut App) {
-    if let Err(err) = app.config.save() {
-        let text = format!("Couldn’t save the config: {}", fsops::describe(&err));
-        say(app, text, true);
+    if let Err(why) = app.config.save() {
+        say(app, why, true);
     }
 }
 
@@ -639,18 +657,20 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
         }
         (None, Some(rec), Row::Keys(action)) => {
             let name = keymap::name(&rec.keys);
-            (format!("keybind = {name}={}", action.info().name), th.faint)
+            let line = config::key_line(&name, action.info().name);
+            (format!("[keys] {line}"), th.faint)
         }
         (None, _, Row::Keys(action)) => {
             let name = match app.keymap.triggers(action).nth(s.chip) {
                 Some(t) => keymap::name(t),
                 None => "…".to_string(),
             };
-            (format!("keybind = {name}={}", action.info().name), th.faint)
+            let line = config::key_line(&name, action.info().name);
+            (format!("[keys] {line}"), th.faint)
         }
         (None, _, Row::Opt(opt)) => {
             let value = opt.choices()[app.prefs.get(opt)].0;
-            (format!("{} = {value}", opt.name()), th.faint)
+            (config::line(opt, value), th.faint)
         }
     };
     let line = fmt::ellipsize_end(&line, inner_w as usize);
@@ -769,7 +789,7 @@ mod tests {
         open_at(&mut app, Row::Opt(Opt::View));
         press(&mut app, "l");
         assert_eq!((app.prefs.view, app.view), (View::List, View::List));
-        assert_eq!(app.config.text(), "view = list\n");
+        assert_eq!(app.config.text(), "view = \"list\"\n");
         // Back at the default, it leaves the file.
         press(&mut app, "h");
         assert_eq!(app.view, View::Icons);
@@ -789,7 +809,7 @@ mod tests {
         assert_eq!(app.keymap.action(&keys("n")), Some(Action::Down));
         assert_eq!(app.keymap.action(&keys("j")), None);
         assert_eq!(note(&app), Some("“n” now does Down, not Next match"));
-        assert_eq!(app.config.text(), "keybind = j=unbind\nkeybind = n=down\n");
+        assert_eq!(app.config.text(), "[keys]\nj = \"unbind\"\nn = \"down\"\n");
         // The keys the config sets are shown first.
         assert_eq!(app.keymap.first(Action::Down).as_deref(), Some("n"));
 
@@ -825,7 +845,7 @@ mod tests {
         open_at(&mut app, Row::Keys(Action::Trash));
         press(&mut app, "x");
         assert_eq!(app.keymap.action(&keys("D")), None);
-        assert_eq!(app.config.text(), "keybind = D=unbind\n");
+        assert_eq!(app.config.text(), "[keys]\nD = \"unbind\"\n");
         press(&mut app, "r");
         assert!(app.keymap.lines().is_empty());
         assert_eq!(app.config.text(), "");
@@ -834,8 +854,7 @@ mod tests {
     #[test]
     fn the_config_is_read_with_its_errors() {
         let mut app = app();
-        let file = config::File::default();
-        let mut loaded = config::read(file);
+        let mut loaded = config::parse(None, "");
         loaded.keybinds = vec![(2, "ctrl+j=down".into()), (3, "j=nothing".into())];
         loaded.errors = vec![(1, "no setting is called “colour”".into())];
         loaded.prefs.view = View::Gallery;

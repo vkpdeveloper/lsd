@@ -14,6 +14,9 @@
 //! fff keeps what was opened in an LMDB file in lsd's cache folder. Its
 //! logging and crash handlers are never installed, so it writes nothing to
 //! the terminal.
+//!
+//! The finder also shows fixed lists of files, such as a tag's: typing then
+//! narrows the list rather than searching.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -81,6 +84,7 @@ pub enum Kind {
 }
 
 /// A result.
+#[derive(Clone)]
 pub struct Item {
     /// The path from the search root.
     rel: String,
@@ -94,6 +98,7 @@ pub struct Item {
     line: Option<Line>,
 }
 
+#[derive(Clone)]
 pub struct Line {
     /// From 1.
     number: u64,
@@ -124,6 +129,12 @@ pub enum Reply {
     },
     /// The preview of a content match.
     Excerpt(Box<Excerpt>),
+    /// The files of a fixed list, from `root`.
+    Listed {
+        search: u64,
+        root: PathBuf,
+        items: Vec<Item>,
+    },
 }
 
 enum State {
@@ -168,6 +179,9 @@ pub struct Finder {
     wanted: Option<ExcerptKey>,
     /// The number of the newest search.
     search: u64,
+    /// The title of a fixed list shown in place of a search, and its files.
+    fixed: Option<String>,
+    all: Vec<Item>,
     /// Set to stop the newest search.
     abort: Arc<AtomicBool>,
     jobs: Option<Sender<Job>>,
@@ -202,6 +216,8 @@ impl Finder {
             excerpt: None,
             wanted: None,
             search: 0,
+            fixed: None,
+            all: Vec::new(),
             abort: Arc::new(AtomicBool::new(false)),
             jobs: None,
             tx,
@@ -219,6 +235,10 @@ impl Finder {
 
     /// Sends the query to the search thread, starting it the first time.
     fn search(&mut self) {
+        if self.fixed.is_some() {
+            self.narrow();
+            return;
+        }
         self.abort.store(true, Ordering::Relaxed);
         self.abort = Arc::new(AtomicBool::new(false));
         self.search += 1;
@@ -234,6 +254,32 @@ impl Finder {
         if jobs.send(job).is_err() {
             self.state = State::Failed("Search stopped working".into());
         }
+    }
+
+    /// The files of a fixed list with the query in their path.
+    fn narrow(&mut self) {
+        let needle = self.query.to_lowercase();
+        self.items = self
+            .all
+            .iter()
+            .filter_map(|item| {
+                let lower = item.rel.to_lowercase();
+                let at = lower.find(&needle)?;
+                // Lowercase can change a name's length, and then the match
+                // can't be pointed at in it.
+                let hl = if lower.len() == item.rel.len() && !needle.is_empty() {
+                    vec![(at, at + needle.len())]
+                } else {
+                    Vec::new()
+                };
+                Some(Item { hl, ..item.clone() })
+            })
+            .collect();
+        self.total = self.items.len();
+        self.sel = 0;
+        self.scroll = 0;
+        self.follow = true;
+        self.peek = 0;
     }
 
     fn selected(&self) -> Option<&Item> {
@@ -271,6 +317,9 @@ fn search_root(dir: &Path) -> PathBuf {
 }
 
 pub fn open(app: &mut App, scope: Scope, kind: Kind) {
+    if matches!(scope, Scope::Project) && app.local_only("search") {
+        return;
+    }
     let root = match scope {
         Scope::Project => Some(search_root(&app.cwd)),
         Scope::Home => places::home_dir(),
@@ -282,6 +331,8 @@ pub fn open(app: &mut App, scope: Scope, kind: Kind) {
     let f = &mut app.finder;
     f.root = root;
     f.kind = kind;
+    f.fixed = None;
+    f.all.clear();
     f.query.clear();
     f.items.clear();
     f.state = State::Idle;
@@ -292,6 +343,76 @@ pub fn open(app: &mut App, scope: Scope, kind: Kind) {
     f.opened = Some(Instant::now());
     f.search();
     app.mode = Mode::Find;
+}
+
+/// Opens the finder on a fixed list of files, which `files` finds on a
+/// thread of its own.
+pub fn open_list(
+    app: &mut App,
+    title: String,
+    files: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+) {
+    let f = &mut app.finder;
+    f.abort.store(true, Ordering::Relaxed);
+    f.search += 1;
+    f.fixed = Some(title);
+    f.kind = Kind::Files;
+    f.query.clear();
+    f.items.clear();
+    f.all.clear();
+    f.state = State::Searching;
+    f.sel = 0;
+    f.scroll = 0;
+    f.follow = true;
+    f.peek = 0;
+    let (search, tx) = (f.search, f.tx.clone());
+    std::thread::spawn(move || {
+        let (root, items) = listed(files());
+        let _ = tx.send(Msg::Find(Reply::Listed {
+            search,
+            root,
+            items,
+        }));
+    });
+    app.mode = Mode::Find;
+}
+
+/// Results for `paths`, by name, from the folder holding them all.
+fn listed(paths: Vec<PathBuf>) -> (PathBuf, Vec<Item>) {
+    let mut root = paths
+        .first()
+        .and_then(|p| p.parent())
+        .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+    for path in &paths {
+        while !path.starts_with(&root) && root.pop() {}
+    }
+    let mut items: Vec<Item> = paths
+        .iter()
+        .map(|path| {
+            let meta = std::fs::metadata(path).ok();
+            Item {
+                rel: path
+                    .strip_prefix(&root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .into_owned(),
+                is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+                size: meta.as_ref().map_or(0, |m| m.len()),
+                modified: meta
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs()),
+                hl: Vec::new(),
+                line: None,
+            }
+        })
+        .collect();
+    let name = |item: &Item| {
+        let at = item.rel.rfind('/').map_or(0, |i| i + 1);
+        item.rel[at..].to_lowercase()
+    };
+    items.sort_by_cached_key(name);
+    (root, items)
 }
 
 fn close(app: &mut App) {
@@ -318,7 +439,8 @@ pub fn on_reply(app: &mut App, reply: Reply) -> bool {
     let search = match &reply {
         Reply::Indexing { search, .. }
         | Reply::Results { search, .. }
-        | Reply::Failed { search, .. } => *search,
+        | Reply::Failed { search, .. }
+        | Reply::Listed { search, .. } => *search,
         Reply::Excerpt(_) => return false,
     };
     if search != f.search {
@@ -363,6 +485,12 @@ pub fn on_reply(app: &mut App, reply: Reply) -> bool {
             f.state = if done { State::Done } else { State::Searching };
         }
         Reply::Failed { text, .. } => f.state = State::Failed(text),
+        Reply::Listed { root, items, .. } => {
+            f.root = root;
+            f.all = items;
+            f.state = State::Done;
+            f.narrow();
+        }
         Reply::Excerpt(_) => {}
     }
     matches!(app.mode, Mode::Find)
@@ -449,7 +577,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Esc => close(app),
         KeyCode::Enter => go(app),
         KeyCode::Char('o') if ctrl => edit(app),
-        KeyCode::Tab | KeyCode::BackTab => {
+        KeyCode::Tab | KeyCode::BackTab if f.fixed.is_none() => {
             f.kind = match f.kind {
                 Kind::Files => Kind::Text,
                 Kind::Text => Kind::Files,
@@ -544,17 +672,17 @@ pub fn mouse(app: &mut App, m: MouseEvent) -> bool {
     }
 }
 
-pub fn hints(f: &Finder) -> [(&'static str, &'static str); 4] {
+pub fn hints(f: &Finder) -> Vec<(&'static str, &'static str)> {
     let other = match f.kind {
         Kind::Files => "Contents",
         Kind::Text => "Names",
     };
-    [
-        ("Enter", "Go"),
-        ("Ctrl-o", "Edit"),
-        ("Tab", other),
-        ("Esc", "Close"),
-    ]
+    let mut pairs = vec![("Enter", "Go"), ("Ctrl-o", "Edit")];
+    if f.fixed.is_none() {
+        pairs.push(("Tab", other));
+    }
+    pairs.push(("Esc", "Close"));
+    pairs
 }
 
 // Drawing
@@ -584,10 +712,19 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     let f = &mut app.finder;
     f.frame = frame;
 
-    // The root on the top edge, and the two kinds as tabs on the right.
-    let title = format!(" {} ", home_relative(&f.root));
+    // The root on the top edge, and the two kinds as tabs on the right. A
+    // fixed list has its title instead, and no tabs.
+    let title = match &f.fixed {
+        Some(title) => format!(" {title} "),
+        None => format!(" {} ", home_relative(&f.root)),
+    };
     let mut right = frame.right().saturating_sub(2);
-    for kind in [Kind::Text, Kind::Files] {
+    let tabs = if f.fixed.is_some() {
+        &[][..]
+    } else {
+        &[Kind::Text, Kind::Files][..]
+    };
+    for &kind in tabs {
         let label = match kind {
             Kind::Files => " Names ",
             Kind::Text => " Contents ",
@@ -627,6 +764,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     edit_line(buf, field, &chars, chars.len(), true, Style::new());
     if chars.is_empty() {
         let hint = match f.kind {
+            _ if f.fixed.is_some() => "Filter",
             Kind::Files => "Find files",
             Kind::Text => "Search inside files",
         };
@@ -822,7 +960,7 @@ fn count(n: usize) -> String {
     out
 }
 
-fn home_relative(path: &Path) -> String {
+pub(super) fn home_relative(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),

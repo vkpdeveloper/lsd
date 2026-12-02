@@ -11,18 +11,23 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 
+use super::compress;
 use super::db;
 use super::extract::{self, Archives};
 use super::find::Finder;
+use super::fixes::Fixes;
 use super::git::Git;
+use super::groups::{self, Group, GroupBy, Layout};
 use super::input::Pending;
 use super::keymap::{self, Keymap};
 use super::menu::Menu;
+use super::send;
 use super::settings;
 use super::sizes::Sizes;
 use super::storage::{self, Storage};
 use super::table::{self, Table};
 use super::tabs::Tabs;
+use super::tags;
 use super::tasks::{self, Tasks};
 use super::undo::{self, Action, Journal, Note, Step};
 use super::work::{self, Done, Listing, Msg};
@@ -32,7 +37,7 @@ use crate::entry::{Entry, Sort, SortKey};
 use crate::git::Stamp;
 use crate::glyph::Icons;
 use crate::places::{self, Place, PlaceKind};
-use crate::{archive, doc, editor, fsops, leaf, rename};
+use crate::{archive, doc, editor, fsops, leaf, remote, rename};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -83,6 +88,11 @@ pub enum Handoff {
     /// Commands that remove apps on Linux, one after another, which may ask
     /// for a password.
     Run(Vec<Vec<String>>),
+    /// ssh, asking for a password, a passphrase or a new host key. Then on
+    /// to `then`, or the login folder.
+    SignIn { host: String, then: Option<PathBuf> },
+    /// One of your own actions, which runs in the terminal.
+    Action(super::actions::Job),
 }
 
 pub enum Mode {
@@ -114,10 +124,18 @@ pub enum Mode {
     Menu(Menu),
     /// Where to extract an archive (`X`), or whether to stop.
     Extract(extract::Prompt),
+    /// How to compress the selection (`B`).
+    Compress(compress::Prompt),
     /// Finding files or text anywhere in the project, over the browser.
     Find,
     /// The settings screen (`g,`).
     Settings(Box<settings::Screen>),
+    /// Where to copy or move the picked items (`T`).
+    Send(send::Picker),
+    /// Picking a folder zoxide knows (`gz`).
+    Jump(Box<super::jump::Picker>),
+    /// Adding and removing tags (`#`).
+    Tags(tags::Screen),
 }
 
 pub struct Visual {
@@ -165,6 +183,19 @@ pub struct Clip {
     pub cut: bool,
 }
 
+/// A remote file open in an app as a local copy.
+pub struct Opened {
+    pub local: PathBuf,
+    pub remote: PathBuf,
+    /// The copy's modified time and size when last in step with the server.
+    stamp: Option<(SystemTime, u64)>,
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// Something clickable, recorded while drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
@@ -193,6 +224,10 @@ pub enum Hit {
     Menu(usize),
     /// Empty space in the files: a right click opens the folder's menu.
     Background,
+    /// A server in the sidebar.
+    Server(String),
+    /// In the Copy to… picker.
+    Send(send::Click),
     /// A tab in the tab bar, and its close mark.
     Tab(usize),
     CloseTab(usize),
@@ -200,6 +235,8 @@ pub enum Hit {
     Found(usize),
     /// Something in Storage, or the place itself.
     Storage(storage::Hit),
+    /// A tag, in the sidebar or the Tags popup.
+    Tag(String),
 }
 
 /// What the background check in `App::tick` found.
@@ -251,6 +288,12 @@ pub struct App {
     pub follow: bool,
     pub view: View,
     pub sort: Sort,
+    /// How the icon and list views group items.
+    pub group: GroupBy,
+    /// The runs of `visible` under each header, while groups show.
+    pub groups: Vec<Group>,
+    /// What turning groups on picks: the last choice, as in Finder.
+    group_last: GroupBy,
     pub hidden: bool,
     /// Show the values in `.env` files, which are hidden at first.
     pub reveal: bool,
@@ -292,13 +335,23 @@ pub struct App {
     /// Folders visited lately that are not favorites or locations.
     pub recent: Vec<Place>,
     pub locations: Vec<Place>,
+    /// Hosts in `~/.ssh/config`.
+    pub servers: Vec<Place>,
+    pub tags: tags::Store,
+    /// Remote files open in an app as local copies, which go back when saved.
+    pub opened: Vec<Opened>,
+    /// Where Copy to… sent items last, where it opens next.
+    pub sent_to: Option<PathBuf>,
     pub free: Option<u64>,
     pub hits: Vec<(Rect, Hit)>,
     /// Icon grid columns and items per page, from the last draw.
     pub grid_cols: usize,
     pub page: usize,
-    /// Escapes for the terminal itself (clipboard), written before the next frame.
+    /// Escapes for the terminal itself (clipboard, folder), written before
+    /// the next frame.
     pub osc: Vec<u8>,
+    /// Terminal settings to ask about turning on.
+    pub fixes: Fixes,
     /// Hold drawing until this instant while the current folder loads.
     pub defer: Option<Instant>,
     /// A program to give the terminal to before the next frame.
@@ -312,7 +365,7 @@ pub struct App {
     pub git: Git,
     /// Archives gone inside, and the one unpacking.
     pub arc: Archives,
-    /// File operations of this session, for undo and redo.
+    /// File operations, for undo and redo, kept across runs and windows.
     pub journal: Journal,
     /// Folder sizes, measured in the background.
     pub sizes: Sizes,
@@ -331,7 +384,11 @@ pub struct App {
     pub prefs: Prefs,
     pub config: config::File,
     pub icons: Icons,
-    tx: Sender<Msg>,
+    /// The format Compress starts in: the one picked last.
+    pub archive_format: archive::Kind,
+    /// Your own actions, from the actions folder.
+    pub actions: super::actions::Actions,
+    pub(super) tx: Sender<Msg>,
 }
 
 impl App {
@@ -368,6 +425,9 @@ impl App {
             follow: true,
             view: View::Icons,
             sort,
+            group: GroupBy::None,
+            groups: Vec::new(),
+            group_last: GroupBy::Kind,
             hidden,
             reveal: false,
             filter: String::new(),
@@ -396,11 +456,16 @@ impl App {
             favorites,
             recent,
             locations,
+            servers: servers(),
+            tags: tags::Store::open(),
+            opened: Vec::new(),
+            sent_to: None,
             free: None,
             hits: Vec::new(),
             grid_cols: 1,
             page: 1,
             osc: Vec::new(),
+            fixes: Fixes::default(),
             defer: None,
             handoff: None,
             moved: None,
@@ -408,7 +473,7 @@ impl App {
             checking: false,
             git: Git::new(tx.clone()),
             arc: Archives::new(tx.clone()),
-            journal: Journal::default(),
+            journal: Journal::saved(),
             sizes: Sizes::new(&tx),
             // Resolved like `cwd`, so one can be found inside the other.
             trash: places::trash_dir().map(|t| std::fs::canonicalize(&t).unwrap_or(t)),
@@ -421,6 +486,8 @@ impl App {
             prefs: Prefs::default(),
             config: config::File::default(),
             icons: Icons::Emoji,
+            archive_format: archive::Kind::Zip,
+            actions: Default::default(),
             tx,
         };
         if let Some(name) = select {
@@ -436,6 +503,8 @@ impl App {
             .iter()
             .chain(&self.recent)
             .chain(&self.locations)
+            .chain(&self.servers)
+            .chain(&self.tags.places)
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -571,10 +640,20 @@ impl App {
         self.scroll
     }
 
+    /// The rows the icon or list view shows: group headers and items.
+    pub fn layout(&self) -> Layout<'_> {
+        Layout::new(&self.groups, self.visible.len(), self.cols())
+    }
+
+    /// The first item on screen.
+    pub fn first_shown(&self) -> usize {
+        self.layout().first_at(self.top_row())
+    }
+
     /// Scrolls so the selection sits at the top, middle or bottom (`zt`,
     /// `zz`, `zb`).
     pub fn align(&mut self, at: Align) {
-        let (row, rows) = (self.sel / self.cols(), self.rows_shown());
+        let (row, rows) = (self.layout().place(self.sel).0, self.rows_shown());
         self.scroll = match at {
             Align::Top => row,
             Align::Middle => row.saturating_sub((rows - 1) / 2),
@@ -668,6 +747,8 @@ impl App {
     pub fn visit(&mut self, place: &Place) {
         match place.kind {
             PlaceKind::Storage => self.show_storage(),
+            PlaceKind::Server => self.connect_to(place.name.clone(), PathBuf::new()),
+            PlaceKind::Tag => tags::show(self, &place.name),
             _ => self.go(place.path.clone()),
         }
     }
@@ -676,7 +757,83 @@ impl App {
     pub fn is_here(&self, place: &Place) -> bool {
         match place.kind {
             PlaceKind::Storage => self.on_storage,
+            PlaceKind::Server => !self.on_storage && self.cwd.starts_with(&place.path),
+            PlaceKind::Tag => false,
             _ => !self.on_storage && place.path == self.cwd,
+        }
+    }
+
+    /// Goes to `under` in the login folder on `host`, connecting first when
+    /// needed.
+    pub fn connect_to(&mut self, host: String, under: PathBuf) {
+        self.say(format!("Connecting to {host}…"));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let home = remote::home(&host).map(|home| match under.as_os_str().is_empty() {
+                true => home,
+                false => normalize(&home.join(under)),
+            });
+            let _ = tx.send(Msg::Connected(host, home, false));
+        });
+    }
+
+    pub fn on_connected(&mut self, host: String, result: std::io::Result<PathBuf>, picking: bool) {
+        if !picking
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.text.starts_with("Connecting to"))
+        {
+            self.status = None;
+        }
+        match result {
+            Ok(home) if picking => {
+                send::arrive(self, home);
+            }
+            Ok(home) => self.go(home),
+            Err(err) if remote::needs_sign_in(&err) => {
+                self.handoff = Some(Handoff::SignIn { host, then: None });
+            }
+            Err(err) => {
+                let text = format!("Could not connect to {host}: {}", fsops::describe(&err));
+                if !(picking && send::failed(self, &host, text.clone())) {
+                    self.fail(text);
+                }
+            }
+        }
+    }
+
+    /// A remote folder can't be listed until ssh asks for something. It
+    /// gets the terminal when the folder is still wanted.
+    pub fn on_sign_in(&mut self, host: String, path: PathBuf) {
+        let wanted = path == self.cwd || send::showing(self, &path);
+        if wanted && self.handoff.is_none() {
+            self.handoff = Some(Handoff::SignIn {
+                host,
+                then: Some(path),
+            });
+        }
+    }
+
+    /// Back from signing in: on to where it was going.
+    pub fn signed_in(
+        &mut self,
+        host: &str,
+        then: Option<PathBuf>,
+        result: std::io::Result<PathBuf>,
+    ) {
+        match (result, then) {
+            (Ok(_), Some(path)) => self.load(path),
+            (Ok(home), None) => {
+                let home = remote::join(host, &home);
+                if !send::arrive(self, home.clone()) {
+                    self.go(home);
+                }
+            }
+            (Err(err), _) => self.fail(format!(
+                "Could not sign in to {host}: {}",
+                fsops::describe(&err)
+            )),
         }
     }
 
@@ -748,6 +905,37 @@ impl App {
 
     /// `:cd`: a folder relative to this one, `~` for home, `-` for back.
     pub fn cd(&mut self, arg: &str) {
+        // `web:/srv/www`, or `web:logs` in the login folder, the way scp
+        // takes it.
+        if let Some((host, at)) = arg.split_once(':')
+            && !host.is_empty()
+            && !host.contains('/')
+        {
+            if at.starts_with('/') {
+                return self.go(normalize(&remote::join(host, Path::new(at))));
+            }
+            let under = at.strip_prefix('~').unwrap_or(at).trim_start_matches('/');
+            return self.connect_to(host.to_string(), PathBuf::from(under));
+        }
+        // In a server's folder, a path is on that server, the way a shell
+        // there takes it, and `~` is the login folder. It's checked by
+        // listing it: there's no canonicalize over SFTP.
+        if let Some(host) = remote::host(&self.cwd).map(str::to_string) {
+            if arg == "-" {
+                return self.go_back();
+            }
+            if arg == "~" || arg.is_empty() {
+                return self.connect_to(host, PathBuf::new());
+            }
+            if let Some(under) = arg.strip_prefix("~/") {
+                return self.connect_to(host, PathBuf::from(under));
+            }
+            let path = match arg.starts_with('/') {
+                true => remote::join(&host, Path::new(arg)),
+                false => self.cwd.join(arg),
+            };
+            return self.go(normalize(&path));
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let path = match (arg, &home) {
             ("", _) => return self.home(),
@@ -771,10 +959,11 @@ impl App {
             .iter()
             .chain(&self.locations)
             .any(|p| p.path == path);
-        if !place && !self.arc.inside(&path) {
+        if !place && !self.arc.inside(&path) && !remote::is_remote(&path) {
             places::visit(&mut self.recent, &path);
         }
         self.cwd = path;
+        super::here::arrived(self);
         self.sizes.leave();
         self.filter.clear();
         self.marks.clear();
@@ -798,6 +987,7 @@ impl App {
                 // Keep `pending` for when the real listing arrives.
                 self.list = Rc::new(Listing::empty(self.sort));
                 self.visible.clear();
+                self.groups.clear();
                 self.sel = 0;
                 self.load(self.cwd.clone());
                 self.defer = Some(Instant::now() + DEFER);
@@ -853,7 +1043,7 @@ impl App {
                 self.error = Some(err);
                 self.set_list(Rc::new(Listing::empty(self.sort)));
             }
-            Err(_) => {}
+            Err(err) => send::on_error(self, &path, err),
         }
         if here {
             self.defer = None;
@@ -878,8 +1068,31 @@ impl App {
             .position(|&i| self.list.entries[i].name == name)
     }
 
-    fn rebuild(&mut self) {
-        self.visible = visible(&self.list.entries, self.hidden, &self.filter);
+    pub(super) fn rebuild(&mut self) {
+        self.visible = match self.filter.strip_prefix('#') {
+            Some(tag) => tags::visible(&mut self.tags, &self.list.entries, self.hidden, tag),
+            None => visible(&self.list.entries, self.hidden, &self.filter),
+        };
+        let by = if self.shows_groups() {
+            self.group
+        } else {
+            GroupBy::None
+        };
+        self.groups = groups::group(
+            &mut self.visible,
+            &self.list.entries,
+            by,
+            SystemTime::now(),
+            |e| self.sizes.get(e).map(|t| t.bytes),
+        );
+    }
+
+    /// Rebuilds `visible`, keeping the selection on the same item.
+    fn reflow(&mut self) {
+        let keep = self.current().map(|e| e.name.clone());
+        self.rebuild();
+        let at = keep.and_then(|name| self.position(&name));
+        self.select(at.unwrap_or(self.sel));
     }
 
     /// Once a second: looks on a background thread for changes to the
@@ -898,6 +1111,28 @@ impl App {
             .map(|e| (e.path.clone(), e.modified, e.size));
         let repo = self.git.repo().cloned();
         let tx = self.tx.clone();
+        self.save_opened();
+        if remote::is_remote(&cwd) {
+            let shown = self.list.mtime;
+            std::thread::spawn(move || {
+                // Only while connected: a dropped connection is noticed when
+                // a folder is opened next, not by a check out of the blue.
+                let now = remote::peek(&cwd);
+                let edited = file.is_some_and(|(path, modified, size)| {
+                    remote::peek(&path).is_some_and(|now| now != (modified, size))
+                });
+                let check = Check {
+                    free: remote::free_space(&cwd),
+                    mtime: now.map_or(shown, |(mtime, _)| mtime),
+                    stamp: None,
+                    cwd,
+                    gone: None,
+                    edited,
+                };
+                let _ = tx.send(Msg::Checked(check));
+            });
+            return;
+        }
         std::thread::spawn(move || {
             // A file edited in place leaves its folder's date alone, so the
             // selected one is checked too: its preview and diff should follow.
@@ -954,18 +1189,21 @@ impl App {
 
     pub fn set_filter(&mut self, text: String) {
         let keep = self.current().map(|e| e.name.clone());
-        if !text.is_empty() {
+        // `#name` filters by tag, which `n` can't look for.
+        let by_tag = text.starts_with('#');
+        if !text.is_empty() && !by_tag {
             self.search.clone_from(&text);
         }
         let needle = text.to_lowercase();
         // Typing more of the same text can only drop items, so the items
         // already shown are all there is to check.
-        let narrows = needle.contains(&self.filter.to_lowercase());
+        let narrows = !by_tag && needle.contains(&self.filter.to_lowercase());
         self.filter = text;
         if narrows {
             let entries = &self.list.entries;
-            self.visible
-                .retain(|&i| contains_ignore_case(&entries[i].name, &needle));
+            groups::retain(&mut self.visible, &mut self.groups, |i| {
+                contains_ignore_case(&entries[i].name, &needle)
+            });
         } else {
             self.rebuild();
         }
@@ -1032,6 +1270,49 @@ impl App {
         });
     }
 
+    /// Shows `view`. Groups come and go with it, so the selection is kept.
+    pub fn set_view(&mut self, view: View) {
+        let grouped = self.shows_groups();
+        self.view = view;
+        self.follow = true;
+        if self.shows_groups() != grouped {
+            self.reflow();
+        }
+    }
+
+    /// Groups show in the icon and list views. Gallery has none in Finder
+    /// either, and Columns shows three folders side by side.
+    pub fn shows_groups(&self) -> bool {
+        self.group != GroupBy::None && matches!(self.view, View::Icons | View::List)
+    }
+
+    /// Groups the icon and list views by `by`, keeping the selection.
+    pub fn set_group(&mut self, by: GroupBy) {
+        if by != GroupBy::None {
+            self.group_last = by;
+        }
+        self.group = by;
+        self.reflow();
+    }
+
+    /// Groups by `by` and says so.
+    pub fn group_by(&mut self, by: GroupBy) {
+        self.set_group(by);
+        self.say(match by {
+            GroupBy::None => "Groups off".to_string(),
+            _ if !self.shows_groups() => "Groups show in Icons and List".to_string(),
+            _ => format!("Grouped by {}", by.label()),
+        });
+    }
+
+    /// Turns groups on, by the last choice, or off.
+    pub fn toggle_groups(&mut self) {
+        self.group_by(match self.group {
+            GroupBy::None => self.group_last,
+            _ => GroupBy::None,
+        });
+    }
+
     pub fn cycle_sort(&mut self) {
         self.sort.key = match self.sort.key {
             SortKey::Name => SortKey::Kind,
@@ -1094,7 +1375,16 @@ impl App {
     /// Opens a folder in place, documents in Leaf, anything else (apps too)
     /// with its default app.
     pub fn open(&mut self) {
-        let Some(e) = self.current() else { return };
+        let Some(e) = self.current().cloned() else {
+            return;
+        };
+        if !e.is_dir && remote::is_remote(&e.path) {
+            return self.open_remote(&e, false);
+        }
+        self.open_entry(&e);
+    }
+
+    fn open_entry(&mut self, e: &Entry) {
         let (path, name) = (e.path.clone(), e.name.clone());
         if e.is_dir && !name.ends_with(".app") {
             self.go(path);
@@ -1151,9 +1441,105 @@ impl App {
         true
     }
 
+    /// A remote file opens as a local copy, fetched as a task so a big one
+    /// shows its progress. Saving the copy puts it back on the server.
+    fn open_remote(&mut self, e: &Entry, default_app: bool) {
+        let (path, name, size) = (e.path.clone(), e.name.clone(), e.size);
+        let tx = self.tx.clone();
+        self.tasks
+            .start(&self.tx, format!("Opening “{name}”"), move |report| {
+                let mut watch = fsops::Watch::new(report);
+                watch.progress.total = Some(fsops::Size {
+                    bytes: size,
+                    files: 1,
+                });
+                let (text, error) = match remote::fetch_to_open(&path, &mut watch) {
+                    Ok(local) => {
+                        let _ = tx.send(Msg::Opened(path, local, default_app));
+                        (String::new(), false)
+                    }
+                    Err(_) if watch.stopped() => ("Stopped".to_string(), false),
+                    Err(err) => (
+                        format!("Could not open “{name}”: {}", fsops::describe(&err)),
+                        true,
+                    ),
+                };
+                Done {
+                    text,
+                    error,
+                    select: None,
+                    journal: None,
+                }
+            });
+    }
+
+    /// A remote file's local copy is here: it opens like a local file.
+    pub fn on_opened(&mut self, remote: PathBuf, local: PathBuf, default_app: bool) {
+        self.opened.retain(|o| o.local != local);
+        self.opened.push(Opened {
+            stamp: stamp(&local),
+            local: local.clone(),
+            remote,
+        });
+        if default_app {
+            if let Err(err) = fsops::open(&local) {
+                self.fail(format!("Could not open it: {}", fsops::describe(&err)));
+            }
+            return;
+        }
+        match Entry::from_path(&local) {
+            Ok(e) => self.open_entry(&e),
+            Err(err) => self.fail(format!("Could not open it: {}", fsops::describe(&err))),
+        }
+    }
+
+    /// Puts each open copy that was saved since back on its server.
+    pub fn save_opened(&mut self) {
+        let mut saves = Vec::new();
+        for o in &mut self.opened {
+            let now = stamp(&o.local);
+            if now.is_some() && now != o.stamp {
+                o.stamp = now;
+                saves.push((o.local.clone(), o.remote.clone()));
+            }
+        }
+        for (local, path) in saves {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let host = remote::host(&path).unwrap_or_default().to_string();
+            self.tasks
+                .start(&self.tx, format!("Saving “{name}”"), move |_| {
+                    let (text, error) = match remote::save(&local, &path) {
+                        Ok(()) => (format!("Saved “{name}” to {host}"), false),
+                        Err(err) => (
+                            format!(
+                                "Could not save “{name}” to {host}: {}",
+                                fsops::describe(&err)
+                            ),
+                            true,
+                        ),
+                    };
+                    Done {
+                        text,
+                        error,
+                        select: None,
+                        journal: None,
+                    }
+                });
+        }
+    }
+
     /// Opens with the default app, even a folder or a document (`gx`).
     pub fn open_default(&mut self) {
-        let Some(e) = self.current() else { return };
+        let Some(e) = self.current().cloned() else {
+            return;
+        };
+        if !e.is_dir && remote::is_remote(&e.path) {
+            return self.open_remote(&e, true);
+        }
         let (path, name) = (e.path.clone(), e.name.clone());
         if let Err(err) = fsops::open(&path) {
             self.fail(format!(
@@ -1167,6 +1553,9 @@ impl App {
         let Some(path) = self.current().map(|e| e.path.clone()) else {
             return;
         };
+        if remote::is_remote(&path) {
+            return self.fail("It's on a server, not this computer");
+        }
         if let Err(err) = fsops::reveal(&path) {
             self.fail(format!("Could not reveal: {}", fsops::describe(&err)));
         }
@@ -1181,8 +1570,9 @@ impl App {
         let text = paths
             .iter()
             .map(|p| match p.file_name() {
-                Some(name) if names => name.to_string_lossy(),
-                _ => p.to_string_lossy(),
+                Some(name) if names => name.to_string_lossy().into_owned(),
+                // `web:/srv/www`, which scp and rsync take.
+                _ => remote::display(p),
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -1234,10 +1624,17 @@ impl App {
         if paths.is_empty() || self.read_only("move to the Trash") {
             return;
         }
+        let remote = paths.iter().filter(|p| remote::is_remote(p)).count();
+        if remote > 0 && remote < paths.len() {
+            return self.fail("Pick items from one machine");
+        }
+        // Servers have no Trash, so deleting there is for good.
         let in_trash = |p: &PathBuf| {
-            self.trash
-                .as_ref()
-                .is_some_and(|t| p.starts_with(t) && p != t)
+            remote::is_remote(p)
+                || self
+                    .trash
+                    .as_ref()
+                    .is_some_and(|t| p.starts_with(t) && p != t)
         };
         self.mode = Mode::Confirm(if paths.iter().all(in_trash) {
             Confirm::Delete(paths)
@@ -1249,6 +1646,11 @@ impl App {
     /// Whether the folder shown is the Trash, or a folder in it.
     pub fn showing_trash(&self) -> bool {
         self.trash.as_ref().is_some_and(|t| self.cwd.starts_with(t))
+    }
+
+    /// Whether the folder shown is the Trash itself, whose items can be put back.
+    pub fn showing_trash_top(&self) -> bool {
+        self.trash.as_ref() == Some(&self.cwd)
     }
 
     /// `E`: asks before emptying the Trash, measuring it meanwhile.
@@ -1308,6 +1710,11 @@ impl App {
         for p in &paths {
             self.marks.remove(p);
         }
+        if paths.iter().any(|p| remote::is_remote(p)) {
+            return self.tasks.start(&self.tx, title, move |report| {
+                tasks::delete_remote(&paths, report)
+            });
+        }
         let home = crate::df::home();
         self.tasks.start(&self.tx, title, move |report| {
             tasks::delete(&paths, emptying, &home, report)
@@ -1322,6 +1729,23 @@ impl App {
         }
         self.tasks
             .start(&self.tx, title, move |report| tasks::trash(&paths, report));
+    }
+
+    /// `b`: puts items in the Trash back where they came from.
+    pub fn put_back(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if !self.showing_trash_top() {
+            return self.say("Only items in the Trash itself can be put back");
+        }
+        for p in &paths {
+            self.marks.remove(p);
+        }
+        let title = format!("Putting back {}", describe_items(&paths));
+        self.tasks.start(&self.tx, title, move |report| {
+            tasks::put_back(&paths, report)
+        });
     }
 
     pub fn on_done(&mut self, done: Done) {
@@ -1359,7 +1783,7 @@ impl App {
 
     /// `R`: the names of `items` in the editor. Saving the list renames them.
     pub fn start_bulk_rename(&mut self, items: Vec<PathBuf>) {
-        if items.is_empty() || self.read_only("rename") {
+        if items.is_empty() || self.read_only("rename") || self.local_only("rename many") {
             return;
         }
         let Some(editor) = editor::command() else {
@@ -1469,6 +1893,15 @@ impl App {
         if name.is_empty() || unchanged {
             return;
         }
+        if remote::is_remote(&r.path) {
+            return match remote::rename(&r.path, name) {
+                Ok(new) => {
+                    self.upsert(Some(&r.path), &new);
+                    self.say(format!("Renamed to “{name}”"));
+                }
+                Err(err) => self.fail(format!("Could not rename: {}", fsops::describe(&err))),
+            };
+        }
         match fsops::rename(&r.path, name) {
             Ok(new) => {
                 self.journal.record(Step {
@@ -1489,12 +1922,24 @@ impl App {
         if self.read_only("make folders") {
             return;
         }
-        match fsops::new_folder(&self.cwd) {
+        let remote = remote::is_remote(&self.cwd);
+        let made = if remote {
+            remote::new_folder(&self.cwd)
+        } else {
+            fsops::new_folder(&self.cwd)
+        };
+        match made {
             Ok(path) => {
-                self.journal.record(Step {
-                    label: format!("new folder {}", describe_items(std::slice::from_ref(&path))),
-                    action: Action::RemoveFolder(path.clone()),
-                });
+                // Undo only knows this machine's Trash.
+                if !remote {
+                    self.journal.record(Step {
+                        label: format!(
+                            "new folder {}",
+                            describe_items(std::slice::from_ref(&path))
+                        ),
+                        action: Action::RemoveFolder(path.clone()),
+                    });
+                }
                 if !self.filter.is_empty() {
                     self.set_filter(String::new());
                 }
@@ -1512,7 +1957,12 @@ impl App {
     fn upsert(&mut self, old: Option<&Path>, new: &Path) {
         let mut entries = self.list.entries.clone();
         entries.retain(|e| Some(e.path.as_path()) != old && e.path != new);
-        if let Ok(e) = Entry::from_path(new) {
+        let e = if remote::is_remote(new) {
+            remote::entry(new)
+        } else {
+            Entry::from_path(new)
+        };
+        if let Ok(e) = e {
             entries.push(e);
         }
         self.sizes.sort(&mut entries, self.sort);
@@ -1555,24 +2005,6 @@ fn contains_ignore_case(name: &str, needle: &str) -> bool {
     name.to_lowercase().contains(needle)
 }
 
-/// One step of `rows` rows in a grid of `cols` columns holding `len` items.
-pub fn grid_step(sel: usize, rows: isize, cols: usize, len: usize) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    let target = sel as isize + rows * cols as isize;
-    if target < 0 {
-        return None;
-    }
-    let target = target as usize;
-    if target < len {
-        return Some(target);
-    }
-    // Into the short last row, if there is one below us.
-    let last_row = (len - 1) / cols;
-    (rows > 0 && sel / cols < last_row).then_some(len - 1)
-}
-
 /// Rows kept between the selection and the edge of a page this tall.
 pub fn margin(page: usize) -> usize {
     (page / 6).min(3)
@@ -1593,6 +2025,38 @@ pub fn follow(scroll: usize, sel_row: usize, page: usize, total: usize) -> usize
         scroll = hi + 1 - page;
     }
     scroll
+}
+
+/// Hosts for the sidebar. Tests leave the real `~/.ssh/config` alone.
+fn servers() -> Vec<Place> {
+    let Some(home) = std::env::var_os("HOME").filter(|_| !cfg!(test)) else {
+        return Vec::new();
+    };
+    remote::hosts(Path::new(&home))
+        .into_iter()
+        .map(|host| Place {
+            path: remote::root(&host),
+            name: host,
+            kind: PlaceKind::Server,
+        })
+        .collect()
+}
+
+/// `a/b/../c` as `a/c`, without asking any disk: for remote paths.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                if remote::split(&out).is_none_or(|(_, at)| at != Path::new("/")) {
+                    out.pop();
+                }
+            }
+            std::path::Component::CurDir => {}
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -1673,16 +2137,6 @@ mod tests {
         assert!(contains_ignore_case("Ärger.txt", "är"));
         assert!(contains_ignore_case("Photo.png", "oto"));
         assert!(!contains_ignore_case("Photo.png", "x"));
-    }
-
-    #[test]
-    fn grid_moves_like_finder() {
-        // 10 items in rows of 4: the last row holds 8 and 9.
-        assert_eq!(grid_step(1, 1, 4, 10), Some(5));
-        assert_eq!(grid_step(6, 1, 4, 10), Some(9)); // into the short row
-        assert_eq!(grid_step(9, 1, 4, 10), None);
-        assert_eq!(grid_step(2, -1, 4, 10), None);
-        assert_eq!(grid_step(9, -1, 4, 10), Some(5));
     }
 
     #[test]

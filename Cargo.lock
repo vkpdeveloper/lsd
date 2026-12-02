@@ -1578,6 +1578,7 @@ dependencies = [
  "blake3",
  "bzip2",
  "clap",
+ "color_quant",
  "csv",
  "dunce",
  "fff-search",

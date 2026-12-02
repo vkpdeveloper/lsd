@@ -18,6 +18,8 @@ base64 = "0.22"
 blake3 = "1.8"
 bzip2 = "0.6"
 clap = { version = "4.5", features = ["derive"] }
+# Sixel pictures (Windows Terminal): a 256-color palette for each picture.
+color_quant = "1.1"
 csv = "1.4"
 # Real paths from canonicalize, without the \\?\ prefix on Windows, which
 # other programs reject. On Unix it is std's.

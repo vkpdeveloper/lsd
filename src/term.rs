@@ -17,6 +17,9 @@ pub enum Protocol {
     Kitty(Graphics),
     /// iTerm2 inline images: iTerm2 and WezTerm. Images sit at the cursor.
     Iterm { tmux: bool },
+    /// Sixel: Windows Terminal, which says so when asked. Images sit at the
+    /// cursor, as iTerm2's do.
+    Sixel,
     /// No pictures (Alacritty, Terminal.app, ...): icons are glyphs and large
     /// previews are drawn with colored half blocks.
     Text,
@@ -48,6 +51,7 @@ const FALLBACK_CELL: (u16, u16) = (10, 20);
 enum Outer {
     Kitty,
     Iterm,
+    Sixel,
     Other,
 }
 
@@ -85,8 +89,12 @@ impl Term {
         let choice = match forced.as_deref() {
             Some("kitty") => Outer::Kitty,
             Some("iterm") => Outer::Iterm,
+            Some("sixel") => Outer::Sixel,
             Some("text" | "off" | "none") => Outer::Other,
             _ if term.tmux_hint => Outer::Other,
+            // Windows Terminal sets no name to know it by, and draws Sixel
+            // only since 1.22, so it is asked.
+            _ if cfg!(windows) && outer == Outer::Other && draws_sixel() => Outer::Sixel,
             _ => outer,
         };
         term.protocol = match choice {
@@ -96,6 +104,7 @@ impl Term {
                 transfer: transfer(),
             }),
             Outer::Iterm => Protocol::Iterm { tmux },
+            Outer::Sixel => Protocol::Sixel,
             Outer::Other => Protocol::Text,
         };
         term
@@ -195,6 +204,21 @@ fn known_truecolor() -> bool {
         || cfg!(windows)
 }
 
+/// Whether the terminal's DA1 answer lists Sixel (attribute 4).
+fn draws_sixel() -> bool {
+    query_tty(b"\x1b[c", Duration::from_millis(100)).is_some_and(|reply| sixel_in_da1(&reply))
+}
+
+/// `ESC [ ? 61 ; 4 ; 6 c`: the attributes after the `?`, one of them 4.
+fn sixel_in_da1(reply: &str) -> bool {
+    let Some(at) = reply.rfind("\x1b[?") else {
+        return false;
+    };
+    let rest = &reply[at + 3..];
+    let end = rest.find('c').unwrap_or(rest.len());
+    rest[..end].split(';').any(|attr| attr == "4")
+}
+
 /// Files only work when the terminal shares our file system. A pane inside a
 /// tmux server started over SSH inherits these variables too.
 fn transfer() -> Transfer {
@@ -205,7 +229,8 @@ fn transfer() -> Transfer {
     }
 }
 
-/// Columns, rows and a cell's pixel size. Windows doesn't tell the pixels.
+/// Columns, rows and a cell's pixel size. Windows doesn't tell the pixels,
+/// and Windows Terminal's Sixel takes a cell as 10 x 20 whatever the font.
 #[cfg(windows)]
 fn size() -> (u16, u16, (u16, u16)) {
     let (cols, rows) = ratatui::crossterm::terminal::size().unwrap_or((80, 24));
@@ -448,6 +473,15 @@ mod tests {
         assert!(kitty_keys("\x1b]11;rgb:0/0/0\x07\x1b[?15u\x1b[?62c"));
         assert!(!kitty_keys("\x1b[?62;22c"));
         assert!(!kitty_keys(""));
+    }
+
+    #[test]
+    fn finds_sixel_in_the_da1_answer() {
+        // Windows Terminal 1.22, and one from before it drew Sixel.
+        assert!(sixel_in_da1("\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c"));
+        assert!(!sixel_in_da1("\x1b[?61;6;7;14;21;22;23;24;28;32;42c"));
+        assert!(!sixel_in_da1("\x1b]11;rgb:0/0/0\x07\x1b[?62;22c"));
+        assert!(!sixel_in_da1(""));
     }
 
     #[test]

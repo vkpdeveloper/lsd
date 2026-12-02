@@ -24,6 +24,7 @@ mod rename;
 mod setup;
 mod sftp;
 mod shell;
+mod sixel;
 mod state;
 mod sys;
 mod tags;

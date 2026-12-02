@@ -22,7 +22,7 @@ use crate::halfblock;
 use crate::kitty;
 use crate::term::{Protocol, Term};
 use crate::thumb::{Thumb, Thumbnailer};
-use crate::{fmt, iterm};
+use crate::{fmt, iterm, sixel};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum IconSize {
@@ -78,6 +78,8 @@ pub struct Pic {
 enum PicData {
     Kitty(u32),
     Iterm(Rc<Vec<u8>>),
+    /// The picture, encoded.
+    Sixel(Rc<Vec<u8>>),
     Text(Rc<Vec<Vec<halfblock::Cell>>>),
 }
 
@@ -89,7 +91,7 @@ pub struct Painter {
     sent: HashSet<u32>,
     /// Escapes that must reach the terminal before the next block's text.
     pre: Vec<u8>,
-    /// iTerm2 images waiting for the block to be written: (x, y, pic).
+    /// iTerm2 or Sixel images waiting for the block to be written: (x, y, pic).
     pending: Vec<(u16, u16, Pic)>,
 }
 
@@ -118,6 +120,16 @@ impl Painter {
                 PicData::Kitty(id)
             }
             Protocol::Iterm { .. } => PicData::Iterm(Rc::new(std::fs::read(&thumb.path).ok()?)),
+            Protocol::Sixel => {
+                let (cw, ch) = self.cell;
+                let (w, h) = (
+                    u32::from(cols) * u32::from(cw),
+                    u32::from(rows) * u32::from(ch),
+                );
+                let mut data = Vec::new();
+                sixel::image(&mut data, &thumb.path, w, h)?;
+                PicData::Sixel(Rc::new(data))
+            }
             Protocol::Text => PicData::Text(Rc::new(halfblock::cells(&thumb.path, cols, rows)?)),
         };
         Some(Pic { cols, rows, data })
@@ -135,7 +147,7 @@ impl Painter {
                 kitty::push_row(s, r, pic.cols, *id);
                 s.push_str("\x1b[39m");
             }
-            PicData::Iterm(_) => {
+            PicData::Iterm(_) | PicData::Sixel(_) => {
                 if r == 0 {
                     self.pending.push((x, y, pic.clone()));
                 }
@@ -149,24 +161,25 @@ impl Painter {
     }
 
     /// Writes one block: pending transmits, its text (`height` lines, ending in a
-    /// newline), then any iTerm2 images on top of it.
+    /// newline), then any iTerm2 or Sixel images on top of it.
     pub fn flush(&mut self, out: &mut impl Write, text: &str, height: u16) -> io::Result<()> {
         let mut buf = std::mem::take(&mut self.pre);
         buf.extend_from_slice(text.as_bytes());
-        if let Protocol::Iterm { tmux } = self.protocol
-            && !self.pending.is_empty()
-        {
+        if !self.pending.is_empty() {
             buf.extend_from_slice(format!("\x1b[{height}A").as_bytes());
             for (x, y, pic) in self.pending.drain(..) {
-                let PicData::Iterm(png) = &pic.data else {
-                    continue;
-                };
                 buf.extend_from_slice(b"\x1b7");
                 if y > 0 {
                     buf.extend_from_slice(format!("\x1b[{y}B").as_bytes());
                 }
                 buf.extend_from_slice(format!("\x1b[{}G", x + 1).as_bytes());
-                iterm::image(&mut buf, tmux, png, pic.cols, pic.rows);
+                match (&pic.data, self.protocol) {
+                    (PicData::Iterm(png), Protocol::Iterm { tmux }) => {
+                        iterm::image(&mut buf, tmux, png, pic.cols, pic.rows);
+                    }
+                    (PicData::Sixel(data), _) => buf.extend_from_slice(data),
+                    _ => {}
+                }
                 buf.extend_from_slice(b"\x1b8");
             }
             buf.extend_from_slice(format!("\x1b[{height}B\r").as_bytes());

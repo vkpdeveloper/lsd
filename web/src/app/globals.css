@@ -1,0 +1,541 @@
+@import "tailwindcss";
+
+/* The trip. Two numbers drive every color on the page: --hue turns a little
+   each time something new is done in the demo, and --trip says how far gone
+   the page is. They are registered so a change glides once and then holds.
+   Nothing here loops. */
+@property --hue {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 217;
+}
+@property --trip {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0.2;
+}
+@property --px {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0.6;
+}
+@property --py {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0.6;
+}
+
+@theme inline {
+  --font-sans: var(--font-open-mono), ui-monospace, monospace;
+  --font-mono: var(--font-open-mono), ui-monospace, monospace;
+  --color-bg: #0b0a10;
+  --color-fg: #ece8f4;
+  --color-muted: #a59fb6;
+  --color-line: #2b2838;
+  --color-accent: var(--accent);
+  --color-hot: var(--hot);
+}
+
+:root {
+  color-scheme: dark;
+  /* Sober (--trip at 0) is gray. Color is back by 0.2, where the page starts. */
+  --sat: calc(min(1, var(--trip) * 5) * 95%);
+  /* lsd's own accent is this blue, at the hue the page starts on. */
+  --accent: hsl(var(--hue) var(--sat) 68%);
+  --hot: hsl(calc(var(--hue) + 100) var(--sat) 68%);
+  transition:
+    --hue 1.4s cubic-bezier(0.2, 0.7, 0.2, 1),
+    --trip 1.4s ease;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: var(--color-bg);
+}
+
+body {
+  position: relative;
+  min-height: 100vh;
+  /* No background of its own: it would cover the light behind it. */
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+/* Three pools of light. They change color when --hue does, and only then. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(60vw 55vh at 8% -8%, hsl(calc(var(--hue) + 70) var(--sat) 55% / calc(0.08 + var(--trip) * 0.36)), transparent 70%),
+    radial-gradient(55vw 60vh at 100% 6%, hsl(calc(var(--hue) + 160) var(--sat) 55% / calc(0.06 + var(--trip) * 0.3)), transparent 70%),
+    radial-gradient(80vw 60vh at 50% 112%, hsl(calc(var(--hue) - 60) var(--sat) 55% / calc(0.05 + var(--trip) * 0.3)), transparent 70%);
+}
+
+.link {
+  text-underline-offset: 3px;
+  transition: color 0.15s;
+}
+.link:hover {
+  color: var(--color-fg);
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+  color: var(--color-fg);
+}
+
+.heading {
+  font-size: clamp(1.7rem, 4.6vw, 2.9rem);
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+/* The headline. Five colored echoes sit behind the letters. They lean
+   toward the pointer and spread as the trip deepens. */
+.headline {
+  /* Sized by the letters, so on any screen the echoes stop short of the text
+     under the headline. */
+  --reach: calc(0.012em + var(--trip) * 0.028em);
+  --ex: calc(var(--px) * var(--reach));
+  --ey: calc(var(--py) * var(--reach) + var(--reach));
+  font-size: calc((100vw - 1.5rem) / 5.2);
+  font-weight: 900;
+  line-height: 0.92;
+  letter-spacing: -0.045em;
+  text-shadow:
+    calc(var(--ex) * 1) calc(var(--ey) * 1) 0 hsl(calc(var(--hue) + 100) var(--sat) 60%),
+    calc(var(--ex) * 2) calc(var(--ey) * 2) 0 hsl(calc(var(--hue) + 150) var(--sat) 58%),
+    calc(var(--ex) * 3) calc(var(--ey) * 3) 0 hsl(calc(var(--hue) + 200) var(--sat) 56%),
+    calc(var(--ex) * 4) calc(var(--ey) * 4) 0 hsl(calc(var(--hue) + 250) var(--sat) 54%),
+    calc(var(--ex) * 5) calc(var(--ey) * 5) 0 hsl(calc(var(--hue) + 300) var(--sat) 52%);
+  transition:
+    --px 0.3s ease-out,
+    --py 0.3s ease-out;
+}
+.headline span {
+  display: block;
+  white-space: nowrap;
+}
+.headline em {
+  font-style: normal;
+  color: hsl(calc(var(--hue) + 100) var(--sat) 74%);
+}
+@media (min-width: 900px) {
+  .headline {
+    font-size: min(calc((100vw - 4rem) / 10.2), 6.8rem);
+  }
+  .headline span {
+    display: inline;
+  }
+}
+
+.rings {
+  position: absolute;
+  top: -150px;
+  right: -90px;
+  z-index: -1;
+  width: min(640px, 92vw);
+  opacity: calc(0.1 + var(--trip) * 0.5);
+  pointer-events: none;
+  mask-image: radial-gradient(closest-side, #000 30%, transparent 96%);
+}
+
+.install {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-bg) 70%, #000);
+  font-size: 13px;
+}
+.install code {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.install code span {
+  color: var(--color-muted);
+}
+.install button {
+  padding: 0 16px;
+  border-left: 1px solid var(--color-line);
+  border-radius: 0 9px 9px 0;
+  color: var(--accent);
+  font-weight: 700;
+  cursor: pointer;
+}
+.install button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.effect {
+  padding-left: 14px;
+  border-left: 3px solid hsl(calc(var(--hue) + 60 + var(--n) * 37) var(--sat) 62%);
+}
+
+.prints {
+  display: grid;
+  gap: 10px;
+  max-width: 46rem;
+  padding: 16px 18px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-bg) 70%, #000);
+  font-size: 14px;
+}
+.prints div {
+  display: grid;
+  grid-template-columns: 22ch 1fr;
+  gap: 2px 16px;
+}
+.prints dt span,
+.prints dd {
+  color: var(--color-muted);
+}
+@media (max-width: 640px) {
+  .prints div {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The terminal, in a theme made of this page's colors: violet-black, pale
+   lilac text, and the page's pink as the cursor color, which lsd takes as its
+   accent. The rest is lsd's own theme rules (src/tui/theme.rs): every surface
+   is the background mixed a set amount toward the text and the accent, so the
+   whole window follows the accent as it turns. */
+.term-frame {
+  /* Sober, the window goes gray with the rest of the page. */
+  --t-bg: color-mix(in srgb, #130b26 calc(min(1, var(--trip) * 5) * 100%), #0f0f11);
+  --t-fg: #f4edff;
+  --accent: var(--hot);
+  --t-green: #5dfa8f;
+  --t-red: #ff5c72;
+  --t-yellow: #ffd84a;
+  --dim: color-mix(in srgb, var(--t-fg) 55%, var(--t-bg));
+  --faint: color-mix(in srgb, var(--t-fg) 30%, var(--t-bg));
+  --chrome: color-mix(in srgb, var(--accent) 4.8%, color-mix(in srgb, var(--t-fg) 8%, var(--t-bg)));
+  --soft: color-mix(in srgb, var(--accent) 9.6%, color-mix(in srgb, var(--t-fg) 16%, var(--t-bg)));
+  --stripe: color-mix(in srgb, var(--t-fg) 2.5%, var(--t-bg));
+  --sel: color-mix(in srgb, var(--accent) 36%, var(--t-bg));
+  position: relative;
+  padding: 0 6px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--color-line));
+  border-radius: 12px;
+  background: var(--t-bg);
+  /* Chrome draws a blur much past 80px in tiles, and on a phone their seam
+     shows as a hard line beside the frame. */
+  box-shadow:
+    0 40px 80px -50px hsl(var(--hue) var(--sat) 60% / calc(0.3 + var(--trip) * 0.5)),
+    0 0 100px -40px hsl(calc(var(--hue) + 100) var(--sat) 60% / calc(var(--trip) * 0.7));
+  transition: border-color 0.2s;
+}
+.term-frame:focus-within {
+  border-color: var(--accent);
+}
+.term-ring {
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--hot);
+  border-radius: 14px;
+  opacity: 0;
+  pointer-events: none;
+}
+.term-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.term-dots {
+  position: absolute;
+  left: 6px;
+  display: flex;
+  gap: 6px;
+}
+.term-dots i {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--faint);
+  border-radius: 50%;
+}
+.term {
+  /* A cell is a whole number of pixels, so every fill ends on the same pixel
+     as the one above it. OpenMono is 0.6em wide, which gives the font size. */
+  --cw: 9px;
+  --lh: 19px;
+  --rows: 34;
+  position: relative;
+  height: calc(var(--rows) * var(--lh));
+  overflow: hidden;
+  outline: none;
+  color: var(--t-fg);
+  font-size: calc(var(--cw) / 0.6);
+  line-height: var(--lh);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+/* A phone gets a smaller cell, so the 40 columns lsd needs always fit. */
+@media (max-width: 480px) {
+  .term {
+    --cw: 8px;
+    --lh: 17px;
+    --rows: 30;
+  }
+}
+@media (max-width: 350px) {
+  .term {
+    --cw: 7px;
+    --lh: 15px;
+  }
+}
+.term-field {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  /* Under 16px, iOS zooms the page when the field takes focus. */
+  font-size: 16px;
+  pointer-events: none;
+}
+.term-screen {
+  position: relative;
+  margin: 0 auto;
+}
+.term .rows {
+  position: relative;
+  z-index: 1;
+}
+.term .row {
+  height: var(--lh);
+  overflow: hidden;
+  white-space: pre;
+}
+/* Each run is as tall as its row, so a fill meets the one below it. */
+.term .row span {
+  display: inline-block;
+  height: var(--lh);
+  vertical-align: top;
+}
+/* Anything past plain ASCII keeps to its own cell. */
+.term .g {
+  width: var(--cw);
+  overflow: hidden;
+  text-align: center;
+}
+/* The font's lines are a little shorter than a row, which would leave gaps
+   in every border. */
+.term .row .box {
+  transform: scaleY(1.1);
+}
+/* Symbols the font draws two cells wide, brought down to one. Flex centers
+   them even though they are a little wider than the cell. */
+.term .row .wide,
+.term .row .dots {
+  display: inline-flex;
+  justify-content: center;
+  overflow: visible;
+  font-size: 62%;
+}
+/* The ellipsis has to stay on the baseline of the text around it: the extra
+   line height is the font's (ascent - descent) times what the size lost. */
+.term .row .dots {
+  font-size: 56%;
+  line-height: calc(var(--lh) + 0.585em);
+}
+.term .pic {
+  position: absolute;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+
+.term .bold {
+  font-weight: 700;
+}
+.f-dim {
+  color: var(--dim);
+}
+.f-faint {
+  color: var(--faint);
+}
+.f-accent {
+  color: var(--accent);
+}
+.f-green {
+  color: var(--t-green);
+}
+.f-red {
+  color: var(--t-red);
+}
+.f-yellow {
+  color: var(--t-yellow);
+}
+.f-kw {
+  color: #b98cff;
+}
+.f-str {
+  color: var(--t-green);
+}
+.f-num {
+  color: var(--t-yellow);
+}
+.f-type {
+  color: #4de8ff;
+}
+.f-p0 {
+  color: #8f5bff;
+}
+.f-p1 {
+  color: #ff3d9a;
+}
+.f-p2 {
+  color: #ff8a1f;
+}
+.f-p3 {
+  color: #ffe14a;
+}
+.f-p4 {
+  color: #7dff6a;
+}
+.f-p5 {
+  color: #35e0ff;
+}
+.f-p6 {
+  color: #5b7cfa;
+}
+.f-p7 {
+  color: #ff6f59;
+}
+.f-p8 {
+  color: #9a94ab;
+}
+.b-base {
+  background-color: var(--t-bg);
+}
+.b-chrome {
+  background-color: var(--chrome);
+}
+.b-soft {
+  background-color: var(--soft);
+}
+.b-stripe {
+  background-color: var(--stripe);
+}
+.b-sel {
+  background-color: var(--sel);
+}
+.b-chip {
+  background-color: color-mix(in srgb, var(--accent) 18%, var(--t-bg));
+}
+.b-add {
+  background-color: color-mix(in srgb, var(--t-green) 20%, var(--t-bg));
+}
+.b-del {
+  background-color: color-mix(in srgb, var(--t-red) 20%, var(--t-bg));
+}
+.term .rev {
+  background-color: var(--t-fg);
+  color: var(--t-bg);
+}
+
+/* lsd's keys as buttons, for screens with no keyboard. */
+.keypad {
+  display: none;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .keypad {
+    display: grid;
+  }
+}
+.keypad button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-fg) 5%, var(--color-bg));
+  line-height: 1.15;
+  touch-action: manipulation;
+}
+.keypad button:active {
+  background: color-mix(in srgb, var(--accent) 30%, var(--color-bg));
+}
+.keypad b {
+  font-size: 14px;
+}
+.keypad span {
+  color: var(--color-muted);
+  font-size: 9.5px;
+}
+
+.tries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tries button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+.tries button:hover {
+  border-color: var(--accent);
+}
+.tries i {
+  color: var(--color-muted);
+  font-style: normal;
+}
+.tries button[data-done] {
+  color: var(--color-muted);
+}
+.tries button[data-done] i {
+  color: var(--hot);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  .headline {
+    transition: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

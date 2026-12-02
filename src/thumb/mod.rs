@@ -313,7 +313,11 @@ impl Thumbnailer {
         // Normalizes `./x` so `lsd`, `lsd .` and `lsd /abs` share cache entries.
         let src: PathBuf = self.0.cwd.join(&entry.path).components().collect();
         let ext = ext_of(entry);
-        let class = if icon_only {
+        // Nothing on a server is here to render, so it gets its type's icon.
+        // Asked for by path, macOS draws a blank file for what isn't there,
+        // which made a server's Documents or Downloads look like a file.
+        // Its pictures come here as their local copies.
+        let class = if icon_only || crate::remote::is_remote(&src) {
             None
         } else {
             content(entry, &src, &ext, px, mode)
@@ -839,6 +843,26 @@ mod tests {
         assert!(custom_wanted);
         assert!(!plain_wanted);
         assert!(wants(Path::new("/Volumes/Backup")));
+    }
+
+    #[test]
+    fn items_on_a_server_get_their_type_icon() {
+        let on_server = |name: &str, is_dir| {
+            let mut e = entry(name, is_dir);
+            e.path = PathBuf::from("/ssh:web/home/me").join(name);
+            thumbs().plan(&e, 256, Mode::Preview, false).what
+        };
+        assert!(matches!(
+            on_server("Documents", true),
+            What::Icon(Icon::Folder)
+        ));
+        assert!(matches!(
+            on_server("Safari.app", true),
+            What::Icon(Icon::Folder)
+        ));
+        assert!(
+            matches!(on_server("report.docx", false), What::Icon(Icon::Ext(ref e)) if e == "docx")
+        );
     }
 
     #[test]

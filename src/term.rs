@@ -184,9 +184,15 @@ fn colorterm_truecolor() -> bool {
     matches!(var("COLORTERM").as_str(), "truecolor" | "24bit")
 }
 
+/// Windows' console has drawn 24-bit color since Windows 10, and Windows
+/// Terminal sets no `COLORTERM` to say so.
 fn known_truecolor() -> bool {
     let t = var("TERM");
-    t.contains("alacritty") || t.contains("direct") || t == "foot" || t.starts_with("foot-")
+    t.contains("alacritty")
+        || t.contains("direct")
+        || t == "foot"
+        || t.starts_with("foot-")
+        || cfg!(windows)
 }
 
 /// Files only work when the terminal shares our file system. A pane inside a
@@ -199,6 +205,14 @@ fn transfer() -> Transfer {
     }
 }
 
+/// Columns, rows and a cell's pixel size. Windows doesn't tell the pixels.
+#[cfg(windows)]
+fn size() -> (u16, u16, (u16, u16)) {
+    let (cols, rows) = ratatui::crossterm::terminal::size().unwrap_or((80, 24));
+    (cols, rows, FALLBACK_CELL)
+}
+
+#[cfg(unix)]
 fn size() -> (u16, u16, (u16, u16)) {
     // SAFETY: TIOCGWINSZ fills a plain struct; a zeroed winsize is a valid input.
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
@@ -282,7 +296,8 @@ pub fn ask(timeout: Duration) -> Answers {
     };
     Answers {
         colors: parse_colors(&reply),
-        kitty_keys: kitty_keys(&reply),
+        // crossterm can't ask for it in Windows' console.
+        kitty_keys: cfg!(unix) && kitty_keys(&reply),
     }
 }
 
@@ -309,8 +324,16 @@ fn kitty_keys(reply: &str) -> bool {
     })
 }
 
+/// Writes `request` to the console and collects the reply until a DA1
+/// answer (`ESC [ ? ... c`) arrives or `timeout` passes.
+#[cfg(windows)]
+fn query_tty(request: &[u8], timeout: Duration) -> Option<String> {
+    crate::win::query_console(request, timeout, |reply| da1_done(reply.as_bytes()))
+}
+
 /// Writes `request` to the controlling terminal and collects the reply until a
 /// DA1 answer (`ESC [ ? ... c`) arrives or `timeout` passes.
+#[cfg(unix)]
 fn query_tty(request: &[u8], timeout: Duration) -> Option<String> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -341,6 +364,7 @@ fn query_tty(request: &[u8], timeout: Duration) -> Option<String> {
 }
 
 /// Reads terminal replies into `reply` until a DA1 answer, EOF or `deadline`.
+#[cfg(unix)]
 fn read_until_da1(tty: &mut std::fs::File, reply: &mut Vec<u8>, deadline: std::time::Instant) {
     use std::io::Read;
     use std::os::fd::AsRawFd;

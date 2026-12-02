@@ -961,10 +961,10 @@ fn count(n: usize) -> String {
 }
 
 pub(super) fn home_relative(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::places::home_dir();
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         None => path.display().to_string(),
     }
 }
@@ -984,6 +984,7 @@ fn entry(root: &Path, item: &Item) -> Entry {
             .then(|| SystemTime::UNIX_EPOCH + Duration::from_secs(item.modified)),
         created: None,
         mode: 0,
+        hidden_attr: false,
         path,
     }
 }

@@ -405,16 +405,18 @@ impl App {
         tx: Sender<Msg>,
     ) -> App {
         let canon = |mut p: Place| {
-            p.path = std::fs::canonicalize(&p.path).unwrap_or(p.path);
+            p.path = dunce::canonicalize(&p.path).unwrap_or(p.path);
             p
         };
         let favorites: Vec<Place> = places::favorites().into_iter().map(canon).collect();
         let mut locations: Vec<Place> = places::locations().into_iter().map(canon).collect();
-        locations.push(Place {
-            name: storage::NAME.into(),
-            path: PathBuf::new(),
-            kind: PlaceKind::Storage,
-        });
+        if crate::df::AVAILABLE {
+            locations.push(Place {
+                name: storage::NAME.into(),
+                path: PathBuf::new(),
+                kind: PlaceKind::Storage,
+            });
+        }
         let recent = places::recent(|dir| {
             favorites
                 .iter()
@@ -483,7 +485,7 @@ impl App {
             journal: Journal::saved(),
             sizes: Sizes::new(&tx),
             // Resolved like `cwd`, so one can be found inside the other.
-            trash: places::trash_dir().map(|t| std::fs::canonicalize(&t).unwrap_or(t)),
+            trash: places::trash_dir().map(|t| dunce::canonicalize(&t).unwrap_or(t)),
             tasks: Tasks::default(),
             finder: Finder::new(tx.clone()),
             quit: false,
@@ -742,6 +744,9 @@ impl App {
 
     /// Shows Storage in place of the folder.
     pub fn show_storage(&mut self) {
+        if !crate::df::AVAILABLE {
+            return self.fail(crate::df::UNAVAILABLE);
+        }
         if self.on_storage {
             return;
         }
@@ -904,9 +909,8 @@ impl App {
     }
 
     pub fn home(&mut self) {
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            self.go(std::fs::canonicalize(&home).unwrap_or(home));
+        if let Some(home) = crate::places::home_dir() {
+            self.go(dunce::canonicalize(&home).unwrap_or(home));
         }
     }
 
@@ -943,15 +947,15 @@ impl App {
             };
             return self.go(normalize(&path));
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = crate::places::home_dir();
         let path = match (arg, &home) {
             ("", _) => return self.home(),
             ("-", _) => return self.go_back(),
             ("~", Some(home)) => home.clone(),
-            (arg, Some(home)) if arg.starts_with("~/") => home.join(&arg[2..]),
+            (arg, Some(home)) if let Some(rest) = crate::places::below_home(arg) => home.join(rest),
             (arg, _) => self.cwd.join(arg),
         };
-        match std::fs::canonicalize(&path) {
+        match dunce::canonicalize(&path) {
             Ok(dir) if dir.is_dir() => self.go(dir),
             _ => self.fail(format!("No such folder: {arg}")),
         }
@@ -1628,7 +1632,7 @@ impl App {
     /// `D`: asks before moving `paths` to the Trash, or, when they are in
     /// it already, before deleting them for good.
     pub fn ask_trash(&mut self, paths: Vec<PathBuf>) {
-        if paths.is_empty() || self.read_only("move to the Trash") {
+        if paths.is_empty() || self.read_only(&format!("move to the {}", fsops::TRASH)) {
             return;
         }
         let remote = paths.iter().filter(|p| remote::is_remote(p)).count();
@@ -1675,13 +1679,14 @@ impl App {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(err) => {
                 return self.fail(format!(
-                    "Could not open the Trash: {}",
+                    "Could not open the {}: {}",
+                    fsops::TRASH,
                     fsops::describe(&err)
                 ));
             }
         };
         if items.is_empty() {
-            return self.say("The Trash is empty");
+            return self.say(format!("The {} is empty", fsops::TRASH));
         }
         let (tx, measure) = (self.tx.clone(), items.clone());
         std::thread::spawn(move || {
@@ -1709,7 +1714,7 @@ impl App {
             Confirm::Empty { items, .. } => (items, true),
         };
         let title = if emptying {
-            "Emptying the Trash".to_string()
+            format!("Emptying the {}", fsops::TRASH)
         } else {
             format!("Deleting {}", describe_items(&paths))
         };
@@ -1729,7 +1734,7 @@ impl App {
     }
 
     pub fn trash(&mut self, paths: Vec<PathBuf>) {
-        let title = format!("Moving {} to the Trash", describe_items(&paths));
+        let title = format!("Moving {} to the {}", describe_items(&paths), fsops::TRASH);
         self.mode = Mode::Normal;
         for p in &paths {
             self.marks.remove(p);
@@ -1744,7 +1749,10 @@ impl App {
             return;
         }
         if !self.showing_trash_top() {
-            return self.say("Only items in the Trash itself can be put back");
+            return self.say(format!(
+                "Only items in the {} itself can be put back",
+                fsops::TRASH
+            ));
         }
         for p in &paths {
             self.marks.remove(p);
@@ -2036,10 +2044,10 @@ pub fn follow(scroll: usize, sel_row: usize, page: usize, total: usize) -> usize
 
 /// Hosts for the sidebar. Tests leave the real `~/.ssh/config` alone.
 fn servers() -> Vec<Place> {
-    let Some(home) = std::env::var_os("HOME").filter(|_| !cfg!(test)) else {
+    let Some(home) = crate::places::home_dir().filter(|_| !cfg!(test)) else {
         return Vec::new();
     };
-    remote::hosts(Path::new(&home))
+    remote::hosts(&home)
         .into_iter()
         .map(|host| Place {
             path: remote::root(&host),
@@ -2125,6 +2133,7 @@ mod tests {
             modified: None,
             created: None,
             mode: 0o644,
+            hidden_attr: false,
         }
     }
 
@@ -2238,6 +2247,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn storage_is_a_place_in_the_history() {
         let dir = std::env::temp_dir().join(format!("lsd-tui-storage-{}", std::process::id()));

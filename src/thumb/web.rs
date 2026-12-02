@@ -3,9 +3,9 @@
 //!
 //! macOS draws it with the system WebKit (WKWebView) in a helper: lsd runs
 //! itself again with [`HELPER`], because WebKit needs the main thread and its
-//! run loop, which the browser's UI owns. That costs about 0.4 s. Linux drives
-//! an installed headless Chromium-family browser, about 0.45 s with
-//! chrome-headless-shell and 0.8 s with Chrome.
+//! run loop, which the browser's UI owns. That costs about 0.4 s. Linux and
+//! Windows drive an installed headless Chromium-family browser, about 0.45 s
+//! with chrome-headless-shell and 0.8 s with Chrome. Every Windows has Edge.
 //!
 //! Rendering never reaches the network: a page someone sent you must not call
 //! out just because you selected it. Only the page and other local files load,
@@ -19,6 +19,7 @@
 //! - Linux: the browser runs in a new network namespace with no interfaces up
 //!   (`unshare --net`) when the system allows it, and always with a proxy that
 //!   is not there, names that never resolve and WebRTC kept off UDP.
+//! - Windows: the same proxy, names and WebRTC, without the namespace.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -347,8 +348,45 @@ mod chromium {
     pub fn browser() -> Option<&'static PathBuf> {
         static BROWSER: OnceLock<Option<PathBuf>> = OnceLock::new();
         BROWSER
-            .get_or_init(|| BROWSERS.iter().find_map(|name| which(name)))
+            .get_or_init(|| {
+                BROWSERS
+                    .iter()
+                    .find_map(|name| which(name))
+                    .or_else(installed)
+            })
             .as_ref()
+    }
+
+    /// Windows keeps browsers off the PATH, each in its own folder.
+    #[cfg(windows)]
+    fn installed() -> Option<PathBuf> {
+        const PLACES: &[(&str, &str)] = &[
+            ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+            ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+            ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+            (
+                "ProgramFiles",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            ),
+            (
+                "LOCALAPPDATA",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            ),
+            (
+                "ProgramFiles(x86)",
+                r"Microsoft\Edge\Application\msedge.exe",
+            ),
+            ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+        ];
+        PLACES.iter().find_map(|(var, rel)| {
+            let path = PathBuf::from(std::env::var_os(var)?).join(rel);
+            path.is_file().then_some(path)
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn installed() -> Option<PathBuf> {
+        None
     }
 
     /// `unshare`, when it can give lsd a network namespace of its own: util-linux
@@ -414,13 +452,26 @@ mod chromium {
 
     /// `file://` URL for an absolute path, with everything but unreserved
     /// characters and `/` percent-encoded, so names with spaces, `#` or `?`
-    /// load the right file.
+    /// load the right file. On Windows `C:\x` is `file:///C:/x` and a share
+    /// `\\host\x` is `file://host/x`.
     pub fn file_url(path: &Path) -> String {
-        use std::os::unix::ffi::OsStrExt;
         let mut url = String::from("file://");
-        for &b in path.as_os_str().as_bytes() {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        #[cfg(windows)]
+        let bytes = match bytes.strip_prefix(br"\\") {
+            Some(share) => share,
+            None => {
+                url.push('/');
+                bytes
+            }
+        };
+        for &b in bytes {
             if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
                 url.push(b as char);
+            } else if cfg!(windows) && b == b'\\' {
+                url.push('/');
+            } else if cfg!(windows) && b == b':' {
+                url.push(':');
             } else {
                 url.push_str(&format!("%{b:02X}"));
             }

@@ -5,12 +5,13 @@
 mod ds_store;
 mod trash;
 
-use std::ffi::{CString, OsStr, OsString};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes, Metadata};
 use std::io::{self, Read};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{OpenOptionsExt, symlink};
-use std::os::unix::process::CommandExt;
+#[cfg(unix)]
+use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,10 +19,44 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
-/// Moves an item to the Trash (macOS) or the freedesktop trash (Linux).
-/// Returns where it went, so it can be put back.
+/// What the Trash is called here.
+pub const TRASH: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
+
+/// Moves an item to the Trash (macOS), the freedesktop trash (Linux) or the
+/// Recycle Bin (Windows). Returns where it went, so it can be put back.
 pub fn trash(path: &Path) -> io::Result<PathBuf> {
     trash::trash_item(path).map_err(|err| about(path, err))
+}
+
+/// Whether `dir` is a user's folder in a Windows Recycle Bin, where items
+/// have made-up names and their real ones are kept beside them.
+pub fn is_recycle_bin(dir: &Path) -> bool {
+    cfg!(windows)
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("$Recycle.Bin"))
+}
+
+/// Whether an entry of a Trash folder is something put in the Trash, not the
+/// system's own bookkeeping: Finder's .DS_Store, or the Recycle Bin's `$I`
+/// records and desktop.ini.
+pub fn listed_in_trash(name: &OsStr) -> bool {
+    if cfg!(windows) {
+        name.as_encoded_bytes().starts_with(b"$R")
+    } else {
+        name != ".DS_Store"
+    }
+}
+
+/// The user's own folder in the Recycle Bin of the drive at `root`.
+#[cfg(windows)]
+pub fn recycle_bin(root: &Path) -> Option<PathBuf> {
+    Some(root.join("$Recycle.Bin").join(crate::win::user_sid()?))
 }
 
 /// Call after moving an item back out of the Trash: on Linux this drops its
@@ -69,7 +104,7 @@ pub fn put_back(trashed: &Path, origin: &Path) -> io::Result<PathBuf> {
 /// modified times, and symlinks are copied as links. Returns the new paths.
 /// An item stopped or failed partway is removed, so it is never left half copied.
 pub fn copy_into(srcs: &[PathBuf], dest_dir: &Path, watch: &mut Watch) -> io::Result<Vec<PathBuf>> {
-    let dest_real = fs::canonicalize(dest_dir)?;
+    let dest_real = dunce::canonicalize(dest_dir)?;
     srcs.iter()
         .map(|src| copy_one(src, dest_dir, &dest_real, watch).map_err(|err| about(src, err)))
         .collect()
@@ -78,7 +113,7 @@ pub fn copy_into(srcs: &[PathBuf], dest_dir: &Path, watch: &mut Watch) -> io::Re
 /// Moves items into `dest_dir`, renaming on clashes ("a 2.txt"). Returns the new paths.
 /// An item already in `dest_dir` stays where it is.
 pub fn move_into(srcs: &[PathBuf], dest_dir: &Path, watch: &mut Watch) -> io::Result<Vec<PathBuf>> {
-    let dest_real = fs::canonicalize(dest_dir)?;
+    let dest_real = dunce::canonicalize(dest_dir)?;
     srcs.iter()
         .map(|src| move_one(src, dest_dir, &dest_real, watch).map_err(|err| about(src, err)))
         .collect()
@@ -232,6 +267,7 @@ pub fn measure(paths: &[PathBuf], until: Instant, watch: &mut Watch) -> Option<S
 
 /// Whether moving `src` into `dest_dir` means copying it. A move within one
 /// volume is a rename, which is instant.
+#[cfg(unix)]
 pub fn crosses_devices(src: &Path, dest_dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (fs::symlink_metadata(src), fs::metadata(dest_dir)) {
@@ -240,9 +276,32 @@ pub fn crosses_devices(src: &Path, dest_dir: &Path) -> bool {
     }
 }
 
+/// Whether moving `src` into `dest_dir` means copying it. A move within one
+/// volume is a rename, which is instant.
+#[cfg(windows)]
+pub fn crosses_devices(src: &Path, dest_dir: &Path) -> bool {
+    let root = |path: &Path| {
+        std::path::absolute(path)
+            .ok()
+            .and_then(|p| crate::win::volume_root(&p))
+    };
+    match (src.parent().and_then(root), root(dest_dir)) {
+        (Some(a), Some(b)) => !a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => false,
+    }
+}
+
+/// Characters a name can't have: the path separators, and on Windows the
+/// drive and stream separator and the others Windows reserves.
+pub(crate) const NOT_IN_NAMES: &[char] = if cfg!(windows) {
+    &['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0']
+} else {
+    &['/', '\0']
+};
+
 /// Renames in place. Refuses to overwrite an existing item.
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
-    if new_name.is_empty() || new_name == "." || new_name == ".." || new_name.contains(['/', '\0'])
+    if new_name.is_empty() || new_name == "." || new_name == ".." || new_name.contains(NOT_IN_NAMES)
     {
         return Err(invalid("That name can't be used."));
     }
@@ -304,7 +363,25 @@ pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
     )
 }
 
+/// Opens with the default app, as a double click in Explorer does.
+#[cfg(windows)]
+pub fn open(path: &Path) -> io::Result<()> {
+    crate::win::shell_open(&std::path::absolute(path)?)
+}
+
+/// Shows the item selected in Explorer.
+#[cfg(windows)]
+pub fn reveal(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let path = std::path::absolute(path)?;
+    // Explorer reads its own command line: the path is quoted after the
+    // comma, and Windows names can't hold a quote.
+    let arg = format!("/select,\"{}\"", path.display());
+    launch(Command::new("explorer.exe").raw_arg(arg))
+}
+
 /// Opens with the default app, detached and silent.
+#[cfg(unix)]
 pub fn open(path: &Path) -> io::Result<()> {
     #[cfg(not(target_os = "macos"))]
     need_desktop()?;
@@ -318,6 +395,7 @@ pub fn open(path: &Path) -> io::Result<()> {
 }
 
 /// Shows the item selected in Finder (macOS) or the system file manager (Linux).
+#[cfg(unix)]
 pub fn reveal(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     #[cfg(target_os = "macos")]
@@ -333,7 +411,7 @@ pub fn reveal(path: &Path) -> io::Result<()> {
 
 /// Linux opens things through the desktop. Without one (over SSH, on a
 /// console) xdg-open can only fail, and it would fail out of sight.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn need_desktop() -> io::Result<()> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some() {
         Ok(())
@@ -414,7 +492,7 @@ fn locate(path: &Path) -> io::Result<(PathBuf, &OsStr)> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    Ok((fs::canonicalize(parent)?.join(name), name))
+    Ok((dunce::canonicalize(parent)?.join(name), name))
 }
 
 /// Tries `dir/name(1)`, `dir/name(2)`, ... until `create` succeeds. `create`
@@ -438,7 +516,7 @@ fn first_free(
 /// Splits "photo.jpg" into ("photo", ".jpg"). Folders keep their whole name,
 /// since a dot in a folder name ("v1.2", "node-18.0") is rarely an extension.
 pub(crate) fn split_name(name: &OsStr, is_dir: bool) -> (&[u8], &[u8]) {
-    let bytes = name.as_bytes();
+    let bytes = name.as_encoded_bytes();
     match bytes.iter().rposition(|&b| b == b'.') {
         // A leading dot (".bashrc") starts the name, not an extension.
         Some(dot) if dot > 0 && !is_dir => bytes.split_at(dot),
@@ -453,7 +531,7 @@ pub(crate) fn numbered(stem: &[u8], ext: &[u8], n: u32) -> OsString {
         name.extend_from_slice(format!(" {n}").as_bytes());
     }
     name.extend_from_slice(ext);
-    OsString::from_vec(name)
+    crate::sys::os_string(name)
 }
 
 /// "a copy.txt", "a copy 2.txt", ... Copying "a copy.txt" continues the
@@ -616,7 +694,7 @@ impl Batch<'_> {
         // into it don't bump its modified time. One handle for both, because
         // the new permissions may not let us open it again.
         for (dir, meta) in self.dirs.drain(..) {
-            let dir = File::open(dir)?;
+            let dir = open_dir(&dir)?;
             dir.set_times(times(&meta)?)?;
             dir.set_permissions(meta.permissions())?;
         }
@@ -657,18 +735,26 @@ fn copy_file(
         return Ok(if kind.is_file() { meta.len() } else { 0 });
     }
     if kind.is_symlink() {
-        symlink(fs::read_link(src)?, dest)?;
+        let target = fs::read_link(src)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, dest)?;
+        #[cfg(windows)]
+        if std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind) {
+            std::os::windows::fs::symlink_dir(target, dest)?;
+        } else {
+            std::os::windows::fs::symlink_file(target, dest)?;
+        }
         return Ok(0);
     }
     if !kind.is_file() {
         return Err(invalid("Special files can't be copied."));
     }
     let from = File::open(src)?;
-    let mut to = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dest)?;
+    let mut to = File::options();
+    to.write(true).create_new(true);
+    #[cfg(unix)]
+    to.mode(0o600);
+    let mut to = to.open(dest)?;
     copy_data(&from, &mut to, meta.len(), wrote)
         .and_then(|()| to.set_times(times(meta)?))
         .and_then(|()| to.set_permissions(meta.permissions()))
@@ -756,6 +842,25 @@ fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// A folder (or file), opened to set its times and permissions.
+#[cfg(unix)]
+pub(crate) fn open_dir(dir: &Path) -> io::Result<File> {
+    File::open(dir)
+}
+
+/// A folder (or file), opened to set its times and attributes. Windows
+/// opens folders only with backup semantics.
+#[cfg(windows)]
+pub(crate) fn open_dir(dir: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+}
+
 fn times(meta: &Metadata) -> io::Result<FileTimes> {
     Ok(FileTimes::new()
         .set_accessed(meta.accessed()?)
@@ -779,7 +884,13 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Renames without ever replacing `to`; fails with `AlreadyExists` if it exists.
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    crate::win::rename_noreplace(from, to)
+}
+
+/// Renames without ever replacing `to`; fails with `AlreadyExists` if it exists.
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     let (from_c, to_c) = (c_path(from)?, c_path(to)?);
     // The raw syscall, since musl (which the release builds link) has no
@@ -809,6 +920,7 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// For volumes without an atomic no-replace rename: check, then rename. Another
 /// process could create `to` in between, but this is the best those volumes allow.
+#[cfg(unix)]
 fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Ok(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
@@ -817,12 +929,19 @@ fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(unix)]
 fn same_file(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
     }
+}
+
+#[cfg(windows)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use crate::win::file_id;
+    file_id(a).is_some_and(|a| file_id(b) == Some(a))
 }
 
 /// Starts a helper without blocking and without touching the terminal, which
@@ -838,17 +957,25 @@ fn launch(cmd: &mut Command) -> io::Result<()> {
 fn quiet(cmd: &mut Command) -> &mut Command {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    // No console of its own, and Ctrl-C in lsd's never reaches it.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(cmd, crate::win::DETACHED);
+    cmd
 }
 
 /// Asks the file manager over D-Bus to show the item selected. The call can
 /// wait on a file manager starting up, so it runs on its own thread, which
 /// opens the parent folder instead if nobody answers.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn reveal_freedesktop(path: &Path) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let uri = format!("file://{}", percent_encode(path.as_os_str().as_bytes()));
+    let uri = format!(
+        "file://{}",
+        percent_encode(path.as_os_str().as_encoded_bytes())
+    );
     let mut cmd = if has_command("gdbus") {
         let mut cmd = Command::new("gdbus");
         cmd.args([
@@ -887,7 +1014,7 @@ fn reveal_freedesktop(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn has_command(name: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
@@ -895,7 +1022,7 @@ fn has_command(name: &str) -> bool {
 
 /// URL-style escaping for file URIs and trashinfo paths: every byte except
 /// letters, digits, "-._~" and "/" becomes %XX.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 fn percent_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -924,8 +1051,10 @@ pub(crate) fn percent_decode(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg(unix)]
 fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).map_err(|_| invalid("The name contains a NUL byte."))
+    CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| invalid("The name contains a NUL byte."))
 }
 
 pub(crate) fn invalid(msg: &str) -> io::Error {
@@ -941,7 +1070,8 @@ pub(crate) fn about(path: &Path, err: io::Error) -> io::Error {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, SystemTime};
 
@@ -967,6 +1097,7 @@ pub(crate) mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             // Tests make read-only folders, which would stop remove_dir_all.
+            #[cfg(unix)]
             fn writable(dir: &Path) {
                 let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
                 for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -975,6 +1106,7 @@ pub(crate) mod tests {
                     }
                 }
             }
+            #[cfg(unix)]
             writable(&self.0);
             let _ = fs::remove_dir_all(&self.0);
         }
@@ -993,6 +1125,7 @@ pub(crate) mod tests {
     /// filled with its name, with the record the system keeps of where it
     /// came from: Finder's Put Back record on macOS, a .trashinfo file on
     /// Linux. Returns where the items are.
+    #[cfg(unix)]
     pub fn fake_trash(dir: &Path, items: &[(&str, &Path)]) -> Vec<PathBuf> {
         #[cfg(target_os = "macos")]
         let trash = {
@@ -1071,6 +1204,7 @@ pub(crate) mod tests {
         assert!(!notes.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn errors_read_as_sentences() {
         let own = invalid("A folder can't be copied into itself.");
@@ -1165,6 +1299,7 @@ pub(crate) mod tests {
         assert_eq!(names(tmp.path()), ["Photo.jpg"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn copy_keeps_metadata_and_links() {
         let tmp = TempDir::new();
@@ -1263,6 +1398,7 @@ pub(crate) mod tests {
 
     /// Needs a second file system. Docker and most Linux systems have a tmpfs
     /// at /dev/shm; elsewhere the test has nothing to check.
+    #[cfg(unix)]
     #[test]
     fn move_across_devices_copies_then_removes() {
         let tmp = TempDir::new();
@@ -1291,6 +1427,7 @@ pub(crate) mod tests {
     }
 
     /// `/dev` is a file system of its own on macOS and Linux.
+    #[cfg(unix)]
     #[test]
     fn only_a_move_to_another_volume_is_a_copy() {
         let tmp = TempDir::new();
@@ -1306,6 +1443,7 @@ pub(crate) mod tests {
 
     const NEVER: Duration = Duration::from_secs(3600);
 
+    #[cfg(unix)]
     #[test]
     fn copies_count_every_byte_and_file_they_measured() {
         let tmp = TempDir::new();
@@ -1415,14 +1553,18 @@ pub(crate) mod tests {
         let big: Vec<u8> = (0..CHUNK + 5).map(|i| i as u8).collect();
         fs::write(src.join("big"), big).unwrap();
         fs::write(src.join("run.sh"), "#!/bin/sh\n").unwrap();
-        fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o751)).unwrap();
-        symlink("run.sh", src.join("link")).unwrap();
+        #[cfg(unix)]
+        {
+            fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o751)).unwrap();
+            symlink("run.sh", src.join("link")).unwrap();
+        }
         for path in ["run.sh", "big", "locked/many", "locked", ""] {
-            File::open(src.join(path))
+            open_dir(&src.join(path))
                 .unwrap()
                 .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + OLD))
                 .unwrap();
         }
+        #[cfg(unix)]
         fs::set_permissions(src.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
         src
     }
@@ -1447,10 +1589,13 @@ pub(crate) mod tests {
         copy_item(&src, &dest, &meta, false, &mut watch).unwrap();
         assert_eq!(Some(watch.progress.done), total);
 
-        let mode = |path: &str| fs::metadata(dest.join(path)).unwrap().mode() & 0o7777;
+        #[cfg(unix)]
+        {
+            let mode = |path: &str| fs::metadata(dest.join(path)).unwrap().mode() & 0o7777;
+            assert_eq!(mode("run.sh"), 0o751);
+            assert_eq!(mode("locked"), 0o555);
+        }
         let modified = |path: &str| fs::metadata(dest.join(path)).unwrap().modified().unwrap();
-        assert_eq!(mode("run.sh"), 0o751);
-        assert_eq!(mode("locked"), 0o555);
         // Folders too, though files went into them after they were made.
         for path in ["run.sh", "big", "locked/many", "locked", ""] {
             assert_eq!(modified(path), SystemTime::UNIX_EPOCH + OLD, "{path}");
@@ -1461,6 +1606,7 @@ pub(crate) mod tests {
         );
         assert_eq!(names(&dest.join("locked/many")).len(), BATCH + 10);
         assert_eq!(fs::read_to_string(dest.join("locked/many/7")).unwrap(), "7");
+        #[cfg(unix)]
         assert_eq!(
             fs::read_link(dest.join("link")).unwrap(),
             Path::new("run.sh")

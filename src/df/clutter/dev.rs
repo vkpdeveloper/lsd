@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1007,7 +1006,7 @@ fn file_path(uri: &str) -> Option<PathBuf> {
             }
         }
     }
-    Some(PathBuf::from(OsString::from_vec(path)))
+    Some(PathBuf::from(crate::sys::os_string(path)))
 }
 
 /// Whether `path` is on a disk that isn't plugged in, so the folder may
@@ -1355,6 +1354,7 @@ mod tests {
         assert_eq!(stale[0].bytes, 7_000_000_000);
     }
 
+    #[cfg(unix)]
     #[test]
     fn counts_what_hugging_face_prune_frees() {
         let hub = temp("hf");

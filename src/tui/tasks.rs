@@ -718,24 +718,33 @@ pub fn trash(paths: &[PathBuf], report: Report) -> Done {
     let journal = (!done.is_empty()).then(|| {
         let originals: Vec<_> = done.iter().map(|(_, path)| path.clone()).collect();
         Note::Did(Step {
-            label: format!("move to the Trash of {}", describe_items(&originals)),
+            label: format!(
+                "move to the {} of {}",
+                fsops::TRASH,
+                describe_items(&originals)
+            ),
             action: Action::PutBack(done),
         })
     });
     let (text, error) = match failed {
         Some(err) => (
-            format!("Could not move to the Trash: {}", fsops::describe(&err)),
+            format!(
+                "Could not move to the {}: {}",
+                fsops::TRASH,
+                fsops::describe(&err)
+            ),
             true,
         ),
         None if stopped => (
             format!(
-                "{} to the Trash",
-                stopped_text(finished, paths.len(), "moving", "moved")
+                "{} to the {}",
+                stopped_text(finished, paths.len(), "moving", "moved"),
+                fsops::TRASH
             ),
             false,
         ),
         None => (
-            format!("Moved {} to the Trash", describe_items(paths)),
+            format!("Moved {} to the {}", describe_items(paths), fsops::TRASH),
             false,
         ),
     };
@@ -909,7 +918,7 @@ pub fn delete(paths: &[PathBuf], emptying: bool, home: &Path, report: Report) ->
     } else if stopped {
         stopped_text(deleted, paths.len(), "deleting", "deleted") + &freed
     } else if emptying {
-        format!("Emptied the Trash{freed}")
+        format!("Emptied the {}{freed}", fsops::TRASH)
     } else {
         format!("Deleted {}{freed}", describe_items(paths))
     };
@@ -924,6 +933,7 @@ pub fn delete(paths: &[PathBuf], emptying: bool, home: &Path, report: Report) ->
 #[cfg(test)]
 mod tests {
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -955,6 +965,7 @@ mod tests {
         (paths, dest)
     }
 
+    #[cfg(unix)]
     #[test]
     fn put_back_places_what_it_can_and_never_overwrites() {
         let tmp = TempDir::new();
@@ -1009,6 +1020,7 @@ mod tests {
         assert_eq!(in_trash(), ["c.txt", "d.txt"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn emptying_the_trash_deletes_what_is_in_it_and_nothing_a_link_points_to() {
         let tmp = TempDir::new();

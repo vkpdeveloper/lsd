@@ -11,9 +11,7 @@
 //! reads the file again under a lock, so `u` undoes the last thing done in
 //! any window, and two windows never both take the same step.
 
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::work::Done;
@@ -190,7 +188,7 @@ fn encode(stacks: &Stacks) -> Vec<u8> {
             Action::RemoveFolder(path) => ("remove-folder", vec![path]),
         };
         let head = [stack, &step.label, kind].map(str::as_bytes);
-        let paths = paths.into_iter().map(|p| p.as_os_str().as_bytes());
+        let paths = paths.into_iter().map(|p| p.as_os_str().as_encoded_bytes());
         state::push_line(&mut out, head.into_iter().chain(paths));
     }
     out
@@ -220,7 +218,7 @@ fn decode(text: &[u8]) -> Stacks {
         };
         let paths: Vec<PathBuf> = paths
             .iter()
-            .map(|p| PathBuf::from(OsStr::from_bytes(p)))
+            .map(|p| PathBuf::from(&*crate::sys::os_str(p)))
             .collect();
         if !paths.iter().all(|p| p.is_absolute()) {
             continue;
@@ -324,8 +322,9 @@ fn apply(action: Action) -> Result<(Action, Option<PathBuf>), String> {
                 pairs.iter().find(|(t, _)| fs::symlink_metadata(t).is_err())
             {
                 return Err(format!(
-                    "“{}” is no longer in the Trash",
-                    rename::name(original)
+                    "“{}” is no longer in the {}",
+                    rename::name(original),
+                    fsops::TRASH
                 ));
             }
             rename::check(&pairs)?;

@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, FileTimes};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -30,21 +30,46 @@ use crate::sftp::{Attrs, Session};
 
 const SCHEME: &[u8] = b"/ssh:";
 
+/// Whether `b` ends a name. On Windows paths join with `\`, so a remote
+/// path built there may hold either.
+fn separator(b: &u8) -> bool {
+    *b == b'/' || (cfg!(windows) && *b == b'\\')
+}
+
+/// The scheme and the rest, `web/srv`, of a remote path.
+fn after_scheme(path: &Path) -> Option<&[u8]> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let (sep, rest) = bytes.split_first()?;
+    (separator(sep) && rest.starts_with(&SCHEME[1..])).then(|| &rest[SCHEME.len() - 1..])
+}
+
 /// Whether `path` is on another machine.
 pub fn is_remote(path: &Path) -> bool {
-    path.as_os_str().as_bytes().starts_with(SCHEME)
+    after_scheme(path).is_some()
+}
+
+/// A path on a host as the host writes it, with `/` between names.
+pub fn slashes(path: &Path) -> Vec<u8> {
+    slashed(path.as_os_str().as_encoded_bytes())
+}
+
+fn slashed(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .map(|b| if separator(b) { b'/' } else { *b })
+        .collect()
 }
 
 /// The host and the path on it, for a remote path. The host's root folder
 /// is `/ssh:web`, with or without the slash.
 pub fn split(path: &Path) -> Option<(&str, PathBuf)> {
-    let rest = path.as_os_str().as_bytes().strip_prefix(SCHEME)?;
-    let (host, at) = match rest.iter().position(|&b| b == b'/') {
+    let rest = after_scheme(path)?;
+    let (host, at) = match rest.iter().position(separator) {
         Some(slash) => rest.split_at(slash),
         None => (rest, &b"/"[..]),
     };
     let host = std::str::from_utf8(host).ok().filter(|h| !h.is_empty())?;
-    Some((host, PathBuf::from(OsStr::from_bytes(at))))
+    Some((host, crate::sys::os_string(slashed(at)).into()))
 }
 
 /// The host a path is on, or None for this machine.
@@ -56,14 +81,14 @@ pub fn host(path: &Path) -> Option<&str> {
 pub fn join(host: &str, at: &Path) -> PathBuf {
     let mut bytes = SCHEME.to_vec();
     bytes.extend_from_slice(host.as_bytes());
-    let at = at.as_os_str().as_bytes();
+    let at = slashes(at);
     if at != b"/" {
         if !at.starts_with(b"/") {
             bytes.push(b'/');
         }
-        bytes.extend_from_slice(at);
+        bytes.extend_from_slice(&at);
     }
-    PathBuf::from(OsString::from_vec(bytes))
+    PathBuf::from(crate::sys::os_string(bytes))
 }
 
 /// A host's root folder.
@@ -157,7 +182,7 @@ pub fn needs_sign_in(err: &io::Error) -> bool {
 }
 
 /// For tests: `session` answers for `host`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn adopt(host: &str, session: Session) {
     let home = session.realpath(Path::new(".")).unwrap();
     *slot(host).lock().unwrap() = Some(Conn {
@@ -224,6 +249,7 @@ fn to_entry(name: String, path: PathBuf, a: &Attrs) -> Entry {
         modified: a.modified(),
         created: None,
         mode: a.perm.unwrap_or(0),
+        hidden_attr: false,
     }
 }
 
@@ -359,7 +385,7 @@ impl Side {
                 Ok(Meta {
                     kind,
                     size: m.len(),
-                    perm: m.permissions().mode() & 0o7777,
+                    perm: crate::sys::mode(&m),
                     mtime: m.modified().ok(),
                     atime: m.accessed().ok(),
                 })
@@ -418,14 +444,17 @@ impl Side {
 
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
         match self {
-            Side::Local => symlink(target, link),
+            Side::Local => crate::sys::symlink(target, link),
             Side::Remote(s) => s.symlink(target, link),
         }
     }
 
     fn mkdir(&self, p: &Path, mode: u32) -> io::Result<()> {
         match self {
+            #[cfg(unix)]
             Side::Local => fs::DirBuilder::new().mode(mode).create(p),
+            #[cfg(windows)]
+            Side::Local => fs::create_dir(p),
             Side::Remote(s) => s.mkdir(p, mode),
         }
     }
@@ -444,8 +473,11 @@ impl Side {
                     Some(t) => times.set_accessed(t),
                     None => times,
                 };
-                File::open(p)?.set_times(times)?;
-                fs::set_permissions(p, fs::Permissions::from_mode(meta.perm))
+                fsops::open_dir(p)?.set_times(times)?;
+                // Windows has only a read-only flag, which copies leave off.
+                #[cfg(unix)]
+                fs::set_permissions(p, fs::Permissions::from_mode(meta.perm))?;
+                Ok(())
             }
             Side::Remote(s) => {
                 let secs = |t: Option<SystemTime>| {
@@ -677,11 +709,11 @@ fn send(
             s.upload(&mut File::open(src)?, dest, mode, &mut progress)?;
         }
         (Side::Remote(s), Side::Local) => {
-            let mut out = File::options()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .open(dest)?;
+            let mut out = File::options();
+            out.write(true).create_new(true);
+            #[cfg(unix)]
+            out.mode(mode);
+            let mut out = out.open(dest)?;
             if let Err(err) = s.download(src, &mut out, None, &mut progress) {
                 drop(out);
                 let _ = fs::remove_file(dest);
@@ -762,7 +794,7 @@ pub const HEAD: u64 = crate::doc::PREVIEW_BYTES as u64 + 1;
 /// is unchanged: the whole of it, or only its first `limit` bytes.
 pub fn fetch(e: &Entry, limit: Option<u64>) -> io::Result<PathBuf> {
     let mut key = Fnv::default();
-    key.write(e.path.as_os_str().as_bytes());
+    key.write(e.path.as_os_str().as_encoded_bytes());
     key.write(&e.size.to_le_bytes());
     let secs = e
         .modified
@@ -782,7 +814,7 @@ pub fn fetch(e: &Entry, limit: Option<u64>) -> io::Result<PathBuf> {
 /// own per remote file, so saving it back knows where it goes.
 pub fn fetch_to_open(path: &Path, watch: &mut Watch) -> io::Result<PathBuf> {
     let mut key = Fnv::default();
-    key.write(path.as_os_str().as_bytes());
+    key.write(path.as_os_str().as_encoded_bytes());
     let name = path
         .file_name()
         .ok_or_else(|| fsops::invalid("This item can't be opened."))?;
@@ -902,15 +934,20 @@ fn not_remote() -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs::Permissions;
-    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, symlink};
+    #[cfg(unix)]
     use std::process::Command;
 
     use super::*;
+    #[cfg(unix)]
     use crate::fsops::tests::TempDir;
 
     /// Serves `host` from a local sftp-server, so remote paths on it reach
     /// this machine's disk. False on a machine without one.
+    #[cfg(unix)]
     fn serve(host: &str) -> bool {
         let servers = [
             "/usr/libexec/sftp-server",
@@ -926,6 +963,7 @@ mod tests {
     }
 
     /// Same names, bytes, links, permission bits and file times.
+    #[cfg(unix)]
     fn same_tree(a: &Path, b: &Path) {
         let (ma, mb) = (
             fs::symlink_metadata(a).unwrap(),
@@ -968,6 +1006,12 @@ mod tests {
         );
         assert_eq!(split(Path::new("/ssh:/srv")), None);
         assert_eq!(join("web", Path::new("/srv/www")), p);
+        // Joined on Windows with `\`, it still reaches the host with `/`.
+        assert_eq!(slashes(&p.join("a")), b"/ssh:web/srv/www/a");
+        assert_eq!(
+            split(&root("web").join("srv")),
+            Some(("web", PathBuf::from("/srv")))
+        );
         assert_eq!(root("web"), Path::new("/ssh:web"));
         assert_eq!(display(p), "web:/srv/www");
         assert!(same_machine(p, Path::new("/ssh:web/tmp")));
@@ -975,6 +1019,7 @@ mod tests {
         assert!(!same_machine(p, Path::new("/srv/www")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn copies_and_moves_go_every_way() {
         if !serve("copy-a") || !serve("copy-b") {
@@ -1040,6 +1085,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stopped_copy_leaves_nothing() {
         if !serve("stop") {
@@ -1057,6 +1103,7 @@ mod tests {
         assert_eq!(fs::read_dir(tmp.path().join("to")).unwrap().count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn changes_on_a_server() {
         if !serve("edit") {
@@ -1086,6 +1133,7 @@ mod tests {
         assert!(tmp.path().join("untitled folder 2").is_dir());
     }
 
+    #[cfg(unix)]
     #[test]
     fn saving_puts_a_copy_back_and_keeps_permissions() {
         if !serve("save") {

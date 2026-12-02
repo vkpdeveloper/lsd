@@ -192,13 +192,8 @@ fn tools() -> &'static Tools {
 }
 
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find_map(|dir| crate::sys::program_in(&dir, name))
 }
 
 /// The icon name Nautilus gives a special folder: home and the XDG user dirs

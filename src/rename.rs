@@ -3,11 +3,8 @@
 //! and cycles (a to b, b to a) work, and nothing is ever overwritten.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::fsops;
@@ -16,7 +13,10 @@ use crate::fsops;
 pub fn list(items: &[PathBuf]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for item in items {
-        let name = item.file_name().unwrap_or(item.as_os_str()).as_bytes();
+        let name = item
+            .file_name()
+            .unwrap_or(item.as_os_str())
+            .as_encoded_bytes();
         if name.contains(&b'\n') {
             return Err(format!(
                 "“{}” has a line break in its name",
@@ -36,11 +36,11 @@ pub fn write_list(items: &[PathBuf]) -> Result<PathBuf, String> {
     let mut n = 0;
     loop {
         let path = dir.join(format!("lsd-rename-{}-{n}.txt", std::process::id()));
-        let file = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
+        let mut file = fs::File::options();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        let file = file.open(&path);
         match file {
             Ok(mut file) => {
                 return match file.write_all(&text) {
@@ -69,7 +69,14 @@ pub fn plan(items: &[PathBuf], edited: &[u8]) -> Result<Vec<(PathBuf, PathBuf)>,
     let lines: Vec<&[u8]> = if end == 0 {
         Vec::new()
     } else {
-        edited[..end].split(|&b| b == b'\n').collect()
+        let lines = edited[..end].split(|&b| b == b'\n');
+        // Notepad ends lines with CR LF.
+        lines
+            .map(|line| match line.strip_suffix(b"\r") {
+                Some(line) if cfg!(windows) => line,
+                _ => line,
+            })
+            .collect()
     };
     if lines.len() != items.len() {
         return Err(format!(
@@ -81,14 +88,16 @@ pub fn plan(items: &[PathBuf], edited: &[u8]) -> Result<Vec<(PathBuf, PathBuf)>,
     let mut seen = HashSet::new();
     let mut pairs = Vec::new();
     for (n, (item, &line)) in items.iter().zip(&lines).enumerate() {
-        let name = OsStr::from_bytes(line);
+        let name = crate::sys::os_str(line);
         let shown = name.to_string_lossy();
         let n = n + 1;
         if line.is_empty() {
             return Err(format!("line {n} is empty"));
         }
-        if line.contains(&b'/') || line.contains(&0) {
-            return Err(format!("line {n} has a “/”, which names can't have"));
+        let banned = |b: &u8| b.is_ascii() && fsops::NOT_IN_NAMES.contains(&char::from(*b));
+        if let Some(b) = line.iter().copied().find(banned) {
+            let c = if b == 0 { '/' } else { char::from(b) };
+            return Err(format!("line {n} has a “{c}”, which names can't have"));
         }
         if line == b"." || line == b".." {
             return Err(format!("line {n} can't be “{shown}”"));
@@ -96,8 +105,8 @@ pub fn plan(items: &[PathBuf], edited: &[u8]) -> Result<Vec<(PathBuf, PathBuf)>,
         if !seen.insert(line) {
             return Err(format!("two lines say “{shown}”"));
         }
-        if item.file_name() != Some(name) {
-            pairs.push((item.clone(), item.with_file_name(name)));
+        if item.file_name() != Some(&*name) {
+            pairs.push((item.clone(), item.with_file_name(&*name)));
         }
     }
     check(&pairs)?;
@@ -117,9 +126,9 @@ fn count(n: usize, what: &str) -> String {
 pub fn check(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     let mut moving = HashSet::new();
     for (from, _) in pairs {
-        match fs::symlink_metadata(from) {
-            Ok(meta) => moving.insert((meta.dev(), meta.ino())),
-            Err(_) => return Err(format!("“{}” is no longer there", name(from))),
+        match id(from) {
+            Some(id) => moving.insert(id),
+            None => return Err(format!("“{}” is no longer there", name(from))),
         };
     }
     let mut targets = HashSet::new();
@@ -134,13 +143,28 @@ pub fn check(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
         }
         // An item moving away frees its name. On a volume that ignores case,
         // "a.txt" is also found as "A.txt", which is the same item.
-        if let Ok(meta) = fs::symlink_metadata(to)
-            && !moving.contains(&(meta.dev(), meta.ino()))
+        if let Some(id) = id(to)
+            && !moving.contains(&id)
         {
             return Err(format!("“{}” already exists", name(to)));
         }
     }
     Ok(())
+}
+
+/// Which item `path` is (a link itself, not what it points to), whatever
+/// name it is found by.
+#[cfg(unix)]
+fn id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn id(path: &Path) -> Option<(u64, u64)> {
+    crate::win::file_id(path).map(|(volume, index)| (volume.into(), index))
 }
 
 /// Moves every `from` to its `to` as one step: all of them, or on an error

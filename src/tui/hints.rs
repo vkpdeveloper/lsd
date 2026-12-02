@@ -414,7 +414,12 @@ fn suggest(
     };
     let mut hints: Vec<_> = put_back.into_iter().collect();
     if app.showing_trash() {
-        hints.push((A::EmptyTrash, "Empty Trash"));
+        let empty = if cfg!(windows) {
+            "Empty Recycle Bin"
+        } else {
+            "Empty Trash"
+        };
+        hints.push((A::EmptyTrash, empty));
     }
     // An archive is more often unpacked than looked into.
     if !e.is_dir && archive::kind(&e.name).is_some() {

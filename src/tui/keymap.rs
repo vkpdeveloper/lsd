@@ -718,21 +718,33 @@ pub const ACTIONS: &[Info] = &[
     a(
         A::Trash,
         "trash",
-        "Move to Trash",
+        if cfg!(windows) {
+            "Move to Recycle Bin"
+        } else {
+            "Move to Trash"
+        },
         G::Files,
         &["D", "delete"],
     ),
     a(
         A::EmptyTrash,
         "empty_trash",
-        "Empty the Trash",
+        if cfg!(windows) {
+            "Empty the Recycle Bin"
+        } else {
+            "Empty the Trash"
+        },
         G::Files,
         &["E"],
     ),
     a(
         A::PutBack,
         "put_back",
-        "Put back from the Trash",
+        if cfg!(windows) {
+            "Put back from the Recycle Bin"
+        } else {
+            "Put back from the Trash"
+        },
         G::Files,
         &["b"],
     ),

@@ -32,6 +32,7 @@ use super::views;
 use super::work::Loader;
 use crate::entry::Entry;
 use crate::fmt;
+use crate::fsops;
 use crate::git::Status;
 use crate::glyph::{self, Icons};
 use crate::places::{Place, PlaceKind};
@@ -562,9 +563,13 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             // keys wouldn't fit after the others.
             let (ask, warn, short, yes) = match confirm {
                 Confirm::Trash(paths) => (
-                    format!("Move {} to the Trash?", describe_items(paths)),
+                    format!("Move {} to the {}?", describe_items(paths), fsops::TRASH),
                     "",
-                    "Move to the Trash?",
+                    if cfg!(windows) {
+                        "Move to the Recycle Bin?"
+                    } else {
+                        "Move to the Trash?"
+                    },
                     "Move",
                 ),
                 Confirm::Delete(paths) => (
@@ -577,9 +582,17 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                     let size = bytes.map(|b| format!(", {}", fmt::size(b)));
                     let what = describe_items(items);
                     (
-                        format!("Empty the Trash, {what}{}?", size.unwrap_or_default()),
+                        format!(
+                            "Empty the {}, {what}{}?",
+                            fsops::TRASH,
+                            size.unwrap_or_default()
+                        ),
                         gone(items),
-                        "Empty the Trash?",
+                        if cfg!(windows) {
+                            "Empty the Recycle Bin?"
+                        } else {
+                            "Empty the Trash?"
+                        },
                         "Empty",
                     )
                 }

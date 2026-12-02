@@ -5,7 +5,9 @@
 //! Everything an archive says is untrusted. Unpacking never writes outside
 //! the destination: names with `..`, absolute names and drive prefixes are
 //! refused, and so are links that point outside. Links are made last, after
-//! every file and folder, so nothing is ever written through one.
+//! every file and folder, so nothing is ever written through one. On
+//! Windows, names Windows would read as something else (a drive, a stream,
+//! a device like CON, or `..` with a dot or space after it) are refused too.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -13,8 +15,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, FileTimes};
 use std::hash::Hasher;
 use std::io::{self, BufReader, Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -177,6 +179,26 @@ fn zip_mtime<R: Read>(f: &zip::read::ZipFile<R>) -> Option<SystemTime> {
         }
     }
     let t = f.last_modified()?;
+    #[cfg(windows)]
+    {
+        let local = windows_sys::Win32::Foundation::SYSTEMTIME {
+            wYear: t.year(),
+            wMonth: t.month().into(),
+            wDayOfWeek: 0,
+            wDay: t.day().into(),
+            wHour: t.hour().into(),
+            wMinute: t.minute().into(),
+            wSecond: t.second().into(),
+            wMilliseconds: 0,
+        };
+        crate::win::from_local_time(&local)
+    }
+    #[cfg(unix)]
+    zip_mtime_unix(t)
+}
+
+#[cfg(unix)]
+fn zip_mtime_unix(t: zip::DateTime) -> Option<SystemTime> {
     // SAFETY: tm is plain data, and mktime only reads and normalizes it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = i32::from(t.year()) - 1900;
@@ -269,6 +291,8 @@ fn untar(file: File, codec: Codec, out: &mut Out, progress: Progress) -> io::Res
 /// destination itself ("", "./"). Refuses anything that could land outside
 /// it, even "a/../b": a real archive has no reason to write that.
 fn inside(name: &[u8], backslash: bool) -> io::Result<Option<PathBuf>> {
+    // Windows reads a backslash in any name as a separator.
+    let backslash = backslash || cfg!(windows);
     let sep = |b: &u8| *b == b'/' || (backslash && *b == b'\\');
     if name.contains(&0) || name.first().is_some_and(sep) {
         return Err(escapes(name));
@@ -280,10 +304,36 @@ fn inside(name: &[u8], backslash: bool) -> io::Result<Option<PathBuf>> {
             b".." => return Err(escapes(name)),
             // "C:" is a drive on Windows: a root.
             [letter, b':'] if i == 0 && letter.is_ascii_alphabetic() => return Err(escapes(name)),
-            _ => path.push(OsStr::from_bytes(part)),
+            _ if cfg!(windows) && !windows_name(part) => return Err(escapes(name)),
+            _ => path.push(&*crate::sys::os_str(part)),
         }
     }
     Ok((!path.as_os_str().is_empty()).then_some(path))
+}
+
+/// Whether Windows takes `part` as the plain name it looks like. It drops a
+/// dot or space at the end (so ".. " is ".."), reads `:` as a drive or a
+/// stream, keeps some characters out of names, and opens CON, NUL and the
+/// like as devices, with any extension.
+fn windows_name(part: &[u8]) -> bool {
+    const RESERVED: [&[u8]; 4] = [b"CON", b"PRN", b"AUX", b"NUL"];
+    const NUMBERED: [&[u8]; 2] = [b"COM", b"LPT"];
+    if part.ends_with(b".") || part.ends_with(b" ") {
+        return false;
+    }
+    if part.iter().any(|&b| b < 0x20 || b"<>:\"|?*".contains(&b)) {
+        return false;
+    }
+    let stem = part
+        .split(|&b| b == b'.')
+        .next()
+        .unwrap_or(part)
+        .trim_ascii_end();
+    let device = RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
+        || NUMBERED.iter().any(|r| {
+            stem.len() == 4 && stem[..3].eq_ignore_ascii_case(r) && stem[3].is_ascii_digit()
+        });
+    !device
 }
 
 /// Finder adds `__MACOSX` to zips it makes: resource forks nobody wants as
@@ -334,7 +384,11 @@ impl Out<'_> {
                 Ok(m) if m.is_dir() => {}
                 Ok(_) => return Err(clash(&at)),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    DirBuilder::new().mode(0o755).create(&path)?;
+                    #[cfg_attr(windows, allow(unused_mut))]
+                    let mut builder = DirBuilder::new();
+                    #[cfg(unix)]
+                    builder.mode(0o755);
+                    builder.create(&path)?;
                 }
                 Err(err) => return Err(err),
             }
@@ -379,11 +433,11 @@ impl Out<'_> {
     ) -> io::Result<()> {
         self.count()?;
         let path = self.fresh(rel)?;
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
+        let mut file = File::options();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        file.mode(0o600);
+        let mut file = file.open(&path)?;
         loop {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(stopped());
@@ -404,28 +458,34 @@ impl Out<'_> {
             file.set_times(FileTimes::new().set_modified(mtime))?;
         }
         // No setuid, setgid or sticky bits from an archive, and always
-        // readable by its owner.
-        file.set_permissions(fs::Permissions::from_mode((mode & 0o777) | 0o400))
+        // readable by its owner. Windows has no modes to give.
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode((mode & 0o777) | 0o400))?;
+        #[cfg(windows)]
+        let _ = mode;
+        Ok(())
     }
 
     /// Accepts a link only if it is relative and stays inside: worked out
     /// from where the link sits, `..` never climbs above the root.
     fn symlink(&mut self, rel: &Path, target: &[u8]) -> io::Result<()> {
         self.count()?;
-        if target.is_empty() || target.contains(&0) || target.starts_with(b"/") {
+        let sep = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
+        if target.is_empty() || target.contains(&0) || target.first().is_some_and(sep) {
             return Err(escapes(target));
         }
         let mut depth = rel.components().count() - 1;
-        for part in target.split(|&b| b == b'/') {
+        for part in target.split(sep) {
             match part {
                 b"" | b"." => {}
                 b".." => depth = depth.checked_sub(1).ok_or_else(|| escapes(target))?,
+                _ if cfg!(windows) && !windows_name(part) => return Err(escapes(target)),
                 _ => depth += 1,
             }
         }
         self.parents(rel)?;
-        self.links
-            .push((rel.to_path_buf(), PathBuf::from(OsStr::from_bytes(target))));
+        let target = PathBuf::from(crate::sys::os_str(target).into_owned());
+        self.links.push((rel.to_path_buf(), target));
         Ok(())
     }
 
@@ -440,13 +500,21 @@ impl Out<'_> {
         fs::hard_link(from, path)
     }
 
-    fn finish(self) -> io::Result<u64> {
+    fn finish(mut self) -> io::Result<u64> {
+        let mut made = Vec::new();
         for (rel, target) in &self.links {
-            symlink(target, self.root.join(rel)).map_err(|err| match err.kind() {
-                io::ErrorKind::AlreadyExists => clash(rel),
-                _ => err,
-            })?;
+            // Everything else is unpacked by now, so on Windows the target
+            // is there to tell a link to a folder from one to a file.
+            match crate::sys::symlink(target, &self.root.join(rel)) {
+                Ok(()) => made.push((rel.clone(), target.clone())),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Err(clash(rel)),
+                // Windows makes links only in Developer Mode or for an
+                // admin. The archive's other items still come out.
+                Err(err) if cfg!(windows) && err.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {}
+                Err(err) => return Err(err),
+            }
         }
+        self.links = made;
         // Each link was checked on its own, but one can point through
         // another ("a" to ".", "b" to "a/x/../.."), so now that all exist,
         // where each really leads is checked too. A link that leads nowhere
@@ -457,23 +525,40 @@ impl Out<'_> {
             let path = self.root.join(rel);
             match fs::canonicalize(&path) {
                 Ok(real) if real.starts_with(&root) => {}
-                Ok(_) => return Err(escapes(target.as_os_str().as_bytes())),
-                Err(_) => fs::remove_file(&path)?,
+                Ok(_) => return Err(escapes(target.as_os_str().as_encoded_bytes())),
+                Err(_) => remove_link(&path)?,
             }
         }
         // Deepest first, since filling a folder changes its modified time.
         let mut dirs = self.dirs;
         dirs.sort_by_key(|(rel, ..)| std::cmp::Reverse(rel.components().count()));
         for (rel, mode, mtime) in dirs {
-            let dir = File::open(self.root.join(rel))?;
+            let dir = crate::fsops::open_dir(&self.root.join(rel))?;
             if let Some(mtime) = mtime {
                 dir.set_times(FileTimes::new().set_modified(mtime))?;
             }
             // Always open to its owner, so it can be filled and removed.
+            #[cfg(unix)]
             dir.set_permissions(fs::Permissions::from_mode((mode & 0o777) | 0o700))?;
+            #[cfg(windows)]
+            let _ = mode;
         }
         Ok(self.written)
     }
+}
+
+/// Windows' ERROR_PRIVILEGE_NOT_HELD.
+const PRIVILEGE_NOT_HELD: i32 = 1314;
+
+/// Removes a link, which on Windows may be a link to a folder.
+fn remove_link(path: &Path) -> io::Result<()> {
+    fs::remove_file(path).or_else(|err| {
+        if cfg!(windows) {
+            fs::remove_dir(path)
+        } else {
+            Err(err)
+        }
+    })
 }
 
 /// Unpacks `archive` as the folder `dest`. When `dest` is taken it becomes
@@ -524,11 +609,11 @@ fn single_folder(dir: &Path) -> io::Result<Option<PathBuf>> {
 
 /// "photos", "photos 2", "photos 3", ...
 fn numbered(name: &OsStr, n: u32) -> OsString {
-    let mut bytes = name.as_bytes().to_vec();
+    let mut bytes = name.as_encoded_bytes().to_vec();
     if n > 1 {
         bytes.extend_from_slice(format!(" {n}").as_bytes());
     }
-    OsString::from_vec(bytes)
+    crate::sys::os_string(bytes)
 }
 
 /// Moves the folder `src` to the first free `dir/name`, `dir/name 2`, ...
@@ -651,7 +736,7 @@ fn key(archive: &Path, meta: &fs::Metadata) -> u64 {
         }
     }
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    h.write(archive.as_os_str().as_bytes());
+    h.write(archive.as_os_str().as_encoded_bytes());
     h.write_u8(0);
     h.write_u64(meta.len());
     let mtime = meta
@@ -677,7 +762,7 @@ fn evict(root: &Path, keep: &[PathBuf], budget: u64) {
     for item in fs::read_dir(root).into_iter().flatten().flatten() {
         let (path, name) = (item.path(), item.file_name());
         let Ok(meta) = item.metadata() else { continue };
-        if name.as_bytes().starts_with(b".part-") {
+        if name.as_encoded_bytes().starts_with(b".part-") {
             if day_old(&meta) {
                 let _ = fs::remove_dir_all(&path);
             }
@@ -893,8 +978,11 @@ mod tests {
                 b"hello",
                 "{name}"
             );
-            let mode = fs::metadata(&run).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o755, "{name}: executable bits");
+            #[cfg(unix)]
+            {
+                let mode = fs::metadata(&run).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o755, "{name}: executable bits");
+            }
             assert_eq!(
                 fs::read_link(top.join("link")).unwrap(),
                 Path::new("run.sh")

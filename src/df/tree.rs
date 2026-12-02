@@ -1,10 +1,8 @@
 //! The scanned folder tree: every folder under the category roots, with the
 //! bytes of the files directly inside it.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -152,7 +150,7 @@ impl<'a> Walk<'a> {
                 build_output: at.build_output || name == "DerivedData",
                 dev: at.dev,
             };
-            let name = name.into_vec().into_boxed_slice();
+            let name = name.into_encoded_bytes().into_boxed_slice();
             scope.spawn(move |scope| self.dir(scope, child, name, handle, place));
         }
     }
@@ -172,12 +170,12 @@ impl Tree {
                 let Ok(md) = fs::metadata(&root) else {
                     continue;
                 };
-                let name = root.as_os_str().as_bytes().into();
+                let name = root.as_os_str().as_encoded_bytes().into();
                 let place = Place {
                     parent: NONE,
                     category,
                     build_output: false,
-                    dev: md.dev(),
+                    dev: crate::sys::device(&md),
                 };
                 scope.spawn(move |scope| walk.dir(scope, root, name, None, place));
             }
@@ -191,11 +189,11 @@ impl Tree {
     /// false when FSEvents can't say, and a full scan is needed.
     fn find(&self, roots: &[u32], children: &Children, path: &Path) -> Option<(u32, bool)> {
         let (mut index, rest) = roots.iter().find_map(|&r| {
-            let root = Path::new(OsStr::from_bytes(&self.nodes[r as usize].name));
-            path.strip_prefix(root).ok().map(|rest| (r, rest))
+            let root = crate::sys::os_str(&self.nodes[r as usize].name);
+            path.strip_prefix(&*root).ok().map(|rest| (r, rest))
         })?;
         for part in rest.components() {
-            let name = part.as_os_str().as_bytes();
+            let name = part.as_os_str().as_encoded_bytes();
             let child = children
                 .of(index)
                 .iter()
@@ -273,8 +271,8 @@ impl Index<'_> {
             .of(index)
             .iter()
             .map(|&c| {
-                let name = OsStr::from_bytes(&self.tree.nodes[c as usize].name);
-                (path.join(name), self.size[c as usize])
+                let name = crate::sys::os_str(&self.tree.nodes[c as usize].name);
+                (path.join(&*name), self.size[c as usize])
             })
             .collect()
     }
@@ -317,7 +315,7 @@ fn path_of(nodes: &[Node], mut index: u32) -> PathBuf {
     let mut parts = Vec::new();
     while index != NONE {
         let node = &nodes[index as usize];
-        parts.push(OsStr::from_bytes(&node.name));
+        parts.push(crate::sys::os_str(&node.name));
         index = node.parent;
     }
     parts.iter().rev().collect()

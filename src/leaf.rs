@@ -29,7 +29,7 @@ pub fn command() -> Option<PathBuf> {
 /// A program on PATH or in the usual install folders.
 pub fn find(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::places::home_dir();
     let fallbacks = [
         home.as_ref().map(|h| h.join(".local/bin")),
         home.as_ref().map(|h| h.join(".cargo/bin")),
@@ -38,14 +38,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
     ];
     std::env::split_paths(&path)
         .chain(fallbacks.into_iter().flatten())
-        .map(|dir| dir.join(name))
-        .find(|p| is_executable(p))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .find_map(|dir| crate::sys::program_in(&dir, name))
 }
 
 /// Runs `leaf open <path>` in this terminal and waits for it to quit. The

@@ -2,8 +2,6 @@
 //! it visits, as the shell hook does, and asks it where to jump. Everything
 //! goes through the `zoxide` command; lsd never reads its database.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -14,14 +12,8 @@ pub fn command() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            use std::os::unix::fs::PermissionsExt;
             let path = std::env::var_os("PATH")?;
-            std::env::split_paths(&path)
-                .map(|dir| dir.join("zoxide"))
-                .find(|p| {
-                    p.metadata()
-                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                })
+            std::env::split_paths(&path).find_map(|dir| crate::sys::program_in(&dir, "zoxide"))
         })
         .as_deref()
 }
@@ -71,7 +63,7 @@ pub fn query(zoxide: &Path, words: &[&str], exclude: Option<&Path>) -> Result<Pa
     cmd.arg("--").args(words);
     let out = run(&mut cmd)?;
     let line = out.split(|&b| b == b'\n').next().unwrap_or_default();
-    Ok(PathBuf::from(OsStr::from_bytes(line)))
+    Ok(crate::sys::os_str(line).into_owned().into())
 }
 
 /// Output, or what zoxide said went wrong. Paths are bytes, as they may
@@ -103,7 +95,7 @@ fn parse_list(out: &[u8]) -> Vec<Folder> {
             let path = &line[space + 1..];
             (!path.is_empty()).then(|| Folder {
                 score,
-                path: PathBuf::from(OsStr::from_bytes(path)),
+                path: crate::sys::os_str(path).into_owned().into(),
             })
         })
         .collect()
@@ -141,9 +133,13 @@ mod tests {
         assert!(parse_list(b"garbage\n").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn keeps_paths_that_are_not_utf8() {
         let folders = parse_list(b"   1.0 /tmp/caf\xe9\n");
-        assert_eq!(folders[0].path.as_os_str().as_bytes(), b"/tmp/caf\xe9");
+        assert_eq!(
+            folders[0].path.as_os_str().as_encoded_bytes(),
+            b"/tmp/caf\xe9"
+        );
     }
 }

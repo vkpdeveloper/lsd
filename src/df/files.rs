@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File as FsFile};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -140,6 +139,20 @@ fn dataless(_md: &fs::Metadata) -> bool {
     false
 }
 
+/// Which file this is, so hard links to one file count once.
+#[cfg(unix)]
+fn file_key(md: &fs::Metadata, _: &Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (md.dev(), md.ino())
+}
+
+/// Which file this is, so hard links to one file count once. Windows tells
+/// only when the file is opened.
+#[cfg(windows)]
+fn file_key(_: &fs::Metadata, path: &Path) -> (u64, u64) {
+    crate::win::file_id(path).map_or((0, 0), |(volume, index)| (volume.into(), index))
+}
+
 fn is_screenshot(path: &Path, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let picture = [".png", ".jpg", ".jpeg", ".heic", ".mov", ".mp4"]
@@ -233,7 +246,7 @@ fn walk<'s>(
         }
         let file = File {
             path,
-            size: md.blocks() * 512,
+            size: crate::sys::allocated(&md),
             modified: md.modified().unwrap_or(now),
         };
         let old = now.duration_since(file.modified).unwrap_or_default() > OLD;
@@ -242,9 +255,9 @@ fn walk<'s>(
         }
         if md.len() >= MIN_COPY {
             big.push(Seen {
+                id: file_key(&md, &file.path),
                 file,
                 len: md.len(),
-                id: (md.dev(), md.ino()),
                 root,
             });
         }

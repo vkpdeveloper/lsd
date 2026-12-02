@@ -1,6 +1,8 @@
 //! File tags, kept where other apps look for them: Finder's tags on macOS
 //! (the `com.apple.metadata:_kMDItemUserTags` attribute), and on Linux
-//! `user.xdg.tags`, which Dolphin and Baloo read and write.
+//! `user.xdg.tags`, which Dolphin and Baloo read and write. Windows has none
+//! that apps share, so there lsd keeps Linux's list in an NTFS stream of the
+//! file's own, which goes wherever the file goes on the disk.
 //!
 //! lsd also keeps an index of the tags it has set or seen, in a small SQLite
 //! file. It lists a tag's files without Spotlight or Baloo, holds tags for
@@ -8,11 +10,12 @@
 //! which can go beyond Finder's seven. The files stay the truth: whenever lsd
 //! reads a file's tags, the index is corrected to match.
 
+#[cfg(unix)]
 use std::ffi::CString;
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -138,7 +141,7 @@ pub fn valid(name: &str) -> bool {
 /// being browsed or on a remote server (`/ssh:host/...`).
 pub fn can_tag(path: &Path) -> bool {
     path.is_absolute()
-        && !path.as_os_str().as_bytes().starts_with(b"/ssh:")
+        && !path.as_os_str().as_encoded_bytes().starts_with(b"/ssh:")
         && !path.starts_with(crate::archive::cache_root())
 }
 
@@ -148,7 +151,7 @@ pub fn can_tag(path: &Path) -> bool {
 const FINDER_TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
 #[cfg(target_os = "macos")]
 const FINDER_INFO: &str = "com.apple.FinderInfo";
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const XDG_TAGS: &str = "user.xdg.tags";
 
 /// The tags on `path`. An error means it can't say, as on a disk that
@@ -221,19 +224,70 @@ fn english(color: Color) -> &'static str {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn read(path: &Path) -> io::Result<Vec<Tag>> {
     let data = xattr::get(path, XDG_TAGS)?.unwrap_or_default();
     Ok(parse_xdg(&data).into_iter().map(Tag::named).collect())
 }
 
 /// Sets `user.xdg.tags`, or removes it when there are none, as Dolphin does.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn write(path: &Path, tags: &[Tag]) -> io::Result<()> {
     if tags.is_empty() {
         return xattr::remove(path, XDG_TAGS);
     }
     xattr::set(path, XDG_TAGS, format_xdg(tags).as_bytes())
+}
+
+#[cfg(windows)]
+pub fn read(path: &Path) -> io::Result<Vec<Tag>> {
+    match fs::read(stream(path)?) {
+        Ok(data) => Ok(parse_xdg(&data).into_iter().map(Tag::named).collect()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Writes the stream, or removes it when there are none. Windows counts a
+/// stream's change as the file's, so its modified time is put back.
+#[cfg(windows)]
+pub fn write(path: &Path, tags: &[Tag]) -> io::Result<()> {
+    let stream = stream(path)?;
+    let modified = fs::metadata(path)?.modified()?;
+    if tags.is_empty() {
+        match fs::remove_file(&stream) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            done => done?,
+        }
+    } else {
+        fs::write(&stream, format_xdg(tags))?;
+    }
+    crate::fsops::open_dir(path)?.set_modified(modified)
+}
+
+/// `path:lsd.tags`, the stream lsd keeps tags in. Unsupported on a disk
+/// without streams, like FAT, which leaves the tags to the index.
+#[cfg(windows)]
+fn stream(path: &Path) -> io::Result<PathBuf> {
+    if !crate::win::named_streams(path) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(":lsd.tags");
+    Ok(name.into())
+}
+
+/// Whether `err` from [`write`] means the disk can't keep tags, so the index
+/// alone holds them.
+pub fn unsupported(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(err.raw_os_error(), Some(n) if n == libc::ENOTSUP || n == libc::EOPNOTSUPP)
+    }
+    #[cfg(windows)]
+    {
+        err.kind() == io::ErrorKind::Unsupported
+    }
 }
 
 /// A tag as Finder stores it: "Name\n6", the color's number after the name.
@@ -265,6 +319,7 @@ fn format_xdg(tags: &[Tag]) -> String {
 
 /// Extended attributes, following symlinks: Linux allows no user attributes
 /// on a link itself.
+#[cfg(unix)]
 mod xattr {
     use std::ffi::{CString, c_char, c_void};
     use std::io;
@@ -396,8 +451,10 @@ mod xattr {
     }
 }
 
+#[cfg(unix)]
 fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
+    CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 /// Binary property lists, just enough for Finder's tags: an array of
@@ -551,17 +608,15 @@ mod bplist {
 pub struct Index(Connection);
 
 impl Index {
-    /// `$XDG_DATA_HOME/lsd/tags.db`, else `~/.local/share/lsd/tags.db`.
+    /// `$XDG_DATA_HOME/lsd/tags.db`, else `~/.local/share/lsd/tags.db`, or
+    /// `%APPDATA%\lsd\tags.db` on Windows.
     pub fn path() -> Option<PathBuf> {
         // Tests build many browsers, and must leave the real index alone.
         if cfg!(test) {
             return None;
         }
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .or_else(|| crate::places::home_dir().map(|home| home.join(".local/share")))?;
-        Some(data.join("lsd/tags.db"))
+        let data = crate::sys::base_dir(crate::sys::Base::Data)?;
+        Some(data.join("lsd").join("tags.db"))
     }
 
     pub fn open(path: &Path) -> rusqlite::Result<Index> {
@@ -588,13 +643,13 @@ impl Index {
         let mut q = self
             .0
             .prepare("SELECT tag FROM tagged WHERE path = ?1 ORDER BY rowid")?;
-        q.query_map([path.as_os_str().as_bytes()], |row| row.get(0))?
+        q.query_map([path.as_os_str().as_encoded_bytes()], |row| row.get(0))?
             .collect()
     }
 
     /// Records that `path` has exactly `tags`.
     pub fn set(&self, path: &Path, tags: &[String]) -> rusqlite::Result<()> {
-        let key = path.as_os_str().as_bytes();
+        let key = path.as_os_str().as_encoded_bytes();
         let tx = self.0.unchecked_transaction()?;
         tx.execute("DELETE FROM tagged WHERE path = ?1", [key])?;
         for tag in tags {
@@ -609,7 +664,7 @@ impl Index {
     pub fn files(&self, tag: &str) -> rusqlite::Result<Vec<PathBuf>> {
         let mut q = self.0.prepare("SELECT path FROM tagged WHERE tag = ?1")?;
         q.query_map([tag], |row| row.get::<_, Vec<u8>>(0))?
-            .map(|bytes| Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes?))))
+            .map(|bytes| Ok(crate::sys::os_string(bytes?).into()))
             .collect()
     }
 
@@ -709,7 +764,7 @@ fn escape_query(s: &str) -> String {
 }
 
 /// Files Baloo has with `tag`, when Baloo is installed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn search(tag: &str) -> Vec<PathBuf> {
     // Baloo's queries have no way to quote a double quote.
     if tag.contains('"') {
@@ -723,14 +778,21 @@ fn search(tag: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Windows Search knows nothing of lsd's streams: the index is all there is.
+#[cfg(windows)]
+fn search(_tag: &str) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// The absolute paths a command prints, split at `sep`. None when it can't run.
+#[cfg(unix)]
 fn paths(command: &mut Command, sep: u8) -> Vec<PathBuf> {
     let Ok(out) = command.stdin(Stdio::null()).stderr(Stdio::null()).output() else {
         return Vec::new();
     };
     out.stdout
         .split(|&b| b == sep)
-        .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+        .map(|line| PathBuf::from(&*crate::sys::os_str(line)))
         .filter(|path| path.is_absolute())
         .collect()
 }
@@ -857,7 +919,7 @@ mod tests {
 
     #[test]
     fn only_local_paths_take_tags() {
-        assert!(can_tag(Path::new("/tmp/a")));
+        assert!(can_tag(&std::env::temp_dir().join("a")));
         assert!(!can_tag(Path::new("/ssh:host/home/a")));
         assert!(!can_tag(Path::new("a")));
         assert!(!can_tag(&crate::archive::cache_root().join("x/a")));
@@ -977,6 +1039,34 @@ mod tests {
         index.set_color("lsd test", Color::Teal, false).unwrap();
         index.set_color("lsd test", Color::Blue, true).unwrap();
         assert_eq!(index.colors().unwrap(), [("lsd test".into(), Color::Teal)]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tags_go_with_the_file_and_keep_its_time() {
+        let dir = TempDir::new();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "hi").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        crate::fsops::open_dir(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(read(&file).unwrap(), []);
+
+        let tags = [Tag::named("Work".into()), Tag::named("Café".into())];
+        write(&file, &tags).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), old);
+        assert_eq!(fs::read(&file).unwrap(), b"hi", "the file's data stays");
+        let moved = dir.path().join("b.txt");
+        fs::rename(&file, &moved).unwrap();
+        assert_eq!(read(&moved).unwrap(), tags);
+
+        write(&moved, &[]).unwrap();
+        assert_eq!(read(&moved).unwrap(), []);
+        assert!(fs::metadata(stream(&moved).unwrap()).is_err(), "removed");
+        write(&moved, &[]).unwrap();
+        assert_eq!(fs::metadata(&moved).unwrap().modified().unwrap(), old);
     }
 
     #[cfg(target_os = "macos")]

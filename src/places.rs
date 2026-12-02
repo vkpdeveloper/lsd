@@ -2,9 +2,7 @@
 //! Everything here is a few syscalls and small file reads, with no processes
 //! spawned.
 
-use std::ffi::CString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,12 +11,12 @@ pub enum PlaceKind {
     Desktop,
     Documents,
     Downloads,
-    /// macOS only: Linux has no one folder of apps.
+    /// macOS only: Linux and Windows have no one folder of apps.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Applications,
     Pictures,
     Music,
-    /// Movies on macOS, Videos on Linux.
+    /// Movies on macOS, Videos on Linux and Windows.
     Movies,
     Root,
     Volume,
@@ -65,20 +63,44 @@ pub fn favorites() -> Vec<Place> {
 
 /// The root disk, mounted volumes, then the Trash.
 pub fn locations() -> Vec<Place> {
+    let mut places = disks();
+    if let Some(path) = trash_dir().filter(|path| path.is_dir()) {
+        places.push(Place {
+            name: crate::fsops::TRASH.into(),
+            path,
+            kind: PlaceKind::Trash,
+        });
+    }
+    places
+}
+
+#[cfg(unix)]
+fn disks() -> Vec<Place> {
     let mut places = vec![Place {
         name: root_name(),
         path: PathBuf::from("/"),
         kind: PlaceKind::Root,
     }];
     places.extend(volumes());
-    if let Some(path) = trash_dir().filter(|path| path.is_dir()) {
-        places.push(Place {
-            name: "Trash".into(),
-            path,
-            kind: PlaceKind::Trash,
-        });
-    }
     places
+}
+
+/// The drives, as Explorer names them. The one Windows runs from is the root.
+#[cfg(windows)]
+fn disks() -> Vec<Place> {
+    let system = crate::win::system_root();
+    crate::win::drives()
+        .into_iter()
+        .map(|drive| Place {
+            kind: if system.as_ref() == Some(&drive.root) {
+                PlaceKind::Root
+            } else {
+                PlaceKind::Volume
+            },
+            name: drive.name,
+            path: drive.root,
+        })
+        .collect()
 }
 
 /// How many recent folders the sidebar keeps.
@@ -118,7 +140,7 @@ pub fn visit(recent: &mut Vec<Place>, dir: &Path) {
         let paths = first_few(std::iter::once(dir).chain(lines(&text)), |_| true);
         let mut out = Vec::new();
         for path in paths {
-            out.extend_from_slice(path.as_os_str().as_bytes());
+            out.extend_from_slice(path.as_os_str().as_encoded_bytes());
             out.push(b'\n');
         }
         // Renamed into place, so quitting mid-write never leaves half a list.
@@ -138,7 +160,7 @@ fn recent_file() -> Option<PathBuf> {
 /// The absolute paths in a list saved by `visit`, one per line.
 fn lines(text: &[u8]) -> impl Iterator<Item = PathBuf> {
     text.split(|&b| b == b'\n')
-        .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+        .map(|line| PathBuf::from(crate::sys::os_str(line).into_owned()))
         .filter(|path| path.is_absolute())
 }
 
@@ -165,8 +187,16 @@ fn folder(path: PathBuf) -> Place {
 }
 
 /// Free bytes on the volume holding `path`, as available to this user.
+#[cfg(windows)]
 pub fn free_space(path: &Path) -> Option<u64> {
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    crate::win::disk_space(path).map(|(_, free)| free)
+}
+
+/// Free bytes on the volume holding `path`, as available to this user.
+#[cfg(unix)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // statvfs on macOS has 32-bit block counts, so ask statfs, which has 64-bit ones.
     #[cfg(target_os = "macos")]
     {
@@ -187,10 +217,19 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// What comes after `~/` in a typed path (or `~\` on Windows).
+pub fn below_home(text: &str) -> Option<&str> {
+    text.strip_prefix("~/")
+        .or_else(|| text.strip_prefix("~\\").filter(|_| cfg!(windows)))
+}
+
+/// $HOME, and on Windows the user's profile folder.
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(windows)]
+    let home = std::env::home_dir();
+    home.filter(|home| home.is_absolute())
 }
 
 fn file_name(path: &Path) -> String {
@@ -215,7 +254,24 @@ fn standard_folders(home: &Path) -> Vec<(PlaceKind, PathBuf)> {
     ]
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn standard_folders(home: &Path) -> Vec<(PlaceKind, PathBuf)> {
+    use crate::win::{self, *};
+    use PlaceKind::*;
+    // Wherever the user moved them, to another drive or into OneDrive.
+    let known = |id, default| win::known_folder(id).unwrap_or_else(|| home.join(default));
+    vec![
+        (Desktop, known(&FOLDERID_Desktop, "Desktop")),
+        (Documents, known(&FOLDERID_Documents, "Documents")),
+        (Downloads, known(&FOLDERID_Downloads, "Downloads")),
+        (Home, home.to_path_buf()),
+        (Pictures, known(&FOLDERID_Pictures, "Pictures")),
+        (Music, known(&FOLDERID_Music, "Music")),
+        (Movies, known(&FOLDERID_Videos, "Videos")),
+    ]
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn standard_folders(home: &Path) -> Vec<(PlaceKind, PathBuf)> {
     use PlaceKind::*;
     let config = std::env::var_os("XDG_CONFIG_HOME")
@@ -237,7 +293,7 @@ fn standard_folders(home: &Path) -> Vec<(PlaceKind, PathBuf)> {
 
 /// Looks up `key` in a user-dirs.dirs file. Values are quoted, and are either
 /// absolute or start with $HOME, which is the only expansion the format has.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     text.lines().rev().find_map(|line| {
         let (k, value) = line.trim().split_once('=')?;
@@ -269,7 +325,7 @@ fn root_name() -> String {
         .unwrap_or_else(|| "/".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn root_name() -> String {
     "File System".into()
 }
@@ -299,7 +355,7 @@ fn volumes() -> Vec<Place> {
         .filter_map(|fs| {
             // SAFETY: the kernel fills f_mntonname with a NUL-terminated path.
             let mount = unsafe { CStr::from_ptr(fs.f_mntonname.as_ptr()) };
-            let path = PathBuf::from(std::ffi::OsStr::from_bytes(mount.to_bytes()));
+            let path = PathBuf::from(crate::sys::os_str(mount.to_bytes()).into_owned());
             (path != Path::new("/")).then(|| Place {
                 name: file_name(&path),
                 path,
@@ -309,7 +365,7 @@ fn volumes() -> Vec<Place> {
         .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn volumes() -> Vec<Place> {
     let text = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     user_mounts(&text, home_dir().as_deref())
@@ -320,11 +376,8 @@ fn volumes() -> Vec<Place> {
 /// real block devices unless they hold system folders (/boot, /home, /var).
 /// Pseudo file systems (proc, tmpfs, cgroup, overlay) have no /dev device, so
 /// they only show up if mounted in one of the user-facing places.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 fn user_mounts(text: &str, home: Option<&Path>) -> Vec<Place> {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-
     const SYSTEM: [&str; 21] = [
         "/bin", "/boot", "/dev", "/efi", "/etc", "/gnu", "/home", "/lib", "/lib64", "/nix", "/opt",
         "/proc", "/root", "/run", "/sbin", "/snap", "/srv", "/sys", "/tmp", "/usr", "/var",
@@ -335,7 +388,7 @@ fn user_mounts(text: &str, home: Option<&Path>) -> Vec<Place> {
         let (Some(device), Some(mount)) = (fields.next(), fields.next()) else {
             continue;
         };
-        let path = PathBuf::from(OsString::from_vec(unescape_octal(mount)));
+        let path = PathBuf::from(crate::sys::os_string(unescape_octal(mount)));
         let shown = if path == Path::new("/") || mount.contains("/.") {
             // Mounts in hidden folders (snapshots, sandboxes) are internal.
             false
@@ -363,7 +416,7 @@ fn user_mounts(text: &str, home: Option<&Path>) -> Vec<Place> {
 }
 
 /// /proc/self/mounts writes space, tab, newline and backslash as \ooo.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 fn unescape_octal(field: &str) -> Vec<u8> {
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -395,13 +448,17 @@ pub fn trash_dir() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".Trash"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn trash_dir() -> Option<PathBuf> {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| home_dir().map(|home| home.join(".local/share")))?;
+    let data = crate::sys::base_dir(crate::sys::Base::Data)?;
     Some(data.join("Trash/files"))
+}
+
+/// The Recycle Bin on the drive Windows runs from: the user's own folder in
+/// it, which only Explorer and lsd look into.
+#[cfg(windows)]
+pub fn trash_dir() -> Option<PathBuf> {
+    crate::fsops::recycle_bin(&crate::win::system_root()?)
 }
 
 #[cfg(test)]
@@ -422,6 +479,7 @@ mod tests {
         assert_eq!(recent[0].name, "f");
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_saved_recent_folders() {
         let text = b"/f\n\nrelative\n/e\n/f\n/shown\n/d\n/c\n/b\n/a\n";
@@ -429,6 +487,7 @@ mod tests {
         assert_eq!(kept, ["/f", "/e", "/d", "/c", "/b"].map(PathBuf::from));
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_xdg_user_dirs() {
         let home = Path::new("/home/ana");
@@ -451,6 +510,7 @@ XDG_VIDEOS_DIR="relative/is/ignored"
         assert_eq!(dir("XDG_PICTURES_DIR"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn keeps_only_user_facing_mounts() {
         let text = "\

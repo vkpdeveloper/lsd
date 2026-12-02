@@ -1265,6 +1265,7 @@ mod tests {
                 modified: None,
                 created: None,
                 mode: 0o644,
+                hidden_attr: false,
             })
             .collect();
         let sort = Sort::default();
@@ -1777,6 +1778,7 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_keys_do_nothing_on_storage() {
         let mut app = app(&["a", "b", "c"]);

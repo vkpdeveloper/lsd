@@ -8,7 +8,6 @@
 
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +19,7 @@ use super::app::{App, View};
 use super::groups::GroupBy;
 use super::work::{Listing, Msg};
 use crate::entry::{self, Entry, Sort, SortKey};
+use crate::sys;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Total {
@@ -66,11 +66,11 @@ fn read(dir: &Path, dev: u64, cancelled: &impl Fn() -> bool) -> Option<Read> {
         if meta.is_dir() {
             read.total.items += 1;
             let path = item.path();
-            if meta.dev() == dev && !data_volume(&path) {
+            if sys::device(&meta) == dev && !data_volume(&path) {
                 read.dirs.push(path);
             }
-        } else if meta.nlink() > 1 {
-            read.links.push((meta.dev(), meta.ino(), meta.len()));
+        } else if let Some((dev, ino)) = sys::hard_link(&meta) {
+            read.links.push((dev, ino, meta.len()));
         } else {
             read.total.items += 1;
             read.total.bytes += meta.len();
@@ -132,7 +132,7 @@ impl Walk {
 /// Adds up everything under `root` on one thread, as the pool does on many.
 #[cfg(test)]
 fn walk(root: &Path, cancelled: impl Fn() -> bool) -> Option<Total> {
-    let dev = std::fs::symlink_metadata(root).ok()?.dev();
+    let dev = sys::device(&std::fs::symlink_metadata(root).ok()?);
     let mut walk = Walk::new(0, root.to_path_buf(), dev, None);
     while let Some(dir) = walk.dirs.pop() {
         let read = read(&dir, dev, &cancelled)?;
@@ -236,7 +236,7 @@ fn worker(shared: Arc<Shared>, tx: Sender<Msg>) {
         let current = || shared.generation.load(Ordering::Relaxed) == generation;
         let done = match task {
             Task::Start((path, mtime)) => {
-                let dev = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| m.dev());
+                let dev = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| sys::device(&m));
                 let parent = path.parent().and_then(dev);
                 let Ok(mut q) = shared.queue.lock() else {
                     return;
@@ -591,6 +591,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
 
+    #[cfg(unix)]
     #[test]
     fn hard_links_count_once_and_links_are_not_followed() {
         let tmp = TempDir::new();

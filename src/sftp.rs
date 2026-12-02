@@ -11,7 +11,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -495,7 +494,7 @@ impl Session {
                 let _long_name = body.bytes()?;
                 let attrs = body.attrs()?;
                 if name != b"." && name != b".." {
-                    let name = OsString::from_vec(name.to_vec());
+                    let name = crate::sys::os_string(name.to_vec());
                     entries.push(DirEntry { name, attrs });
                 }
             }
@@ -509,7 +508,7 @@ impl Session {
         if body.u32()? == 0 {
             return Err(malformed());
         }
-        Ok(PathBuf::from(OsString::from_vec(body.bytes()?.to_vec())))
+        Ok(PathBuf::from(crate::sys::os_string(body.bytes()?.to_vec())))
     }
 
     /// Sends a request answered by a HANDLE, and returns the handle.
@@ -770,7 +769,7 @@ impl Msg {
     }
 
     fn path(self, path: &Path) -> Msg {
-        self.bytes(path.as_os_str().as_bytes())
+        self.bytes(&crate::remote::slashes(path))
     }
 
     fn attrs(self, attrs: &Attrs) -> Msg {
@@ -929,7 +928,8 @@ fn stopped() -> io::Error {
     io::Error::new(ErrorKind::Interrupted, "Stopped.")
 }
 
-#[cfg(test)]
+/// Each test needs `sftp-server` or `sh`, so they run on macOS and Linux.
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

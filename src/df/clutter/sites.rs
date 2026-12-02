@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -450,7 +449,11 @@ impl Scratch {
         ));
         // Fails if anything is already there, so nothing planted is used.
         // Private, since the copy lists the sites you visit.
-        fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).ok()?;
         Some(Scratch(dir))
     }
 }

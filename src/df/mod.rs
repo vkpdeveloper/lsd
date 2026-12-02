@@ -16,7 +16,6 @@ mod history;
 mod mac;
 mod tree;
 
-use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -24,6 +23,11 @@ use std::thread;
 
 use clutter::Item;
 use tree::Tree;
+
+/// Storage knows where macOS and Linux keep caches and leftovers. On
+/// Windows it stays out of sight until it knows Windows' own.
+pub const AVAILABLE: bool = cfg!(unix);
+pub const UNAVAILABLE: &str = "Storage isn’t on Windows yet.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Category {
@@ -73,8 +77,19 @@ pub struct Volume {
     pub used: u64,
 }
 
+#[cfg(windows)]
 pub fn volume() -> Volume {
-    let path = CString::new("/").unwrap();
+    let space = crate::win::system_root().and_then(|root| crate::win::disk_space(&root));
+    let (total, free) = space.unwrap_or((0, 0));
+    Volume {
+        total,
+        used: total.saturating_sub(free),
+    }
+}
+
+#[cfg(unix)]
+pub fn volume() -> Volume {
+    let path = std::ffi::CString::new("/").unwrap();
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return Volume { total: 0, used: 0 };
@@ -191,9 +206,7 @@ impl Progress {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/".into())
+    crate::places::home_dir().unwrap_or_else(|| "/".into())
 }
 
 /// Where each category lives. System data is whatever the disk uses beyond these.

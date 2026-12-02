@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1032,8 +1033,7 @@ fn program(home: &Path, name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path)
         .chain([".local/bin", ".cargo/bin"].map(|dir| home.join(dir)))
         .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from))
-        .map(|dir| dir.join(name))
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
+        .find_map(|dir| crate::sys::program_in(&dir, name))
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -1853,7 +1853,7 @@ fn installers(downloads: &Path) -> Vec<(PathBuf, u64)> {
         })
         .filter_map(|e| {
             let md = e.metadata().ok()?;
-            md.is_file().then(|| (e.path(), md.blocks() * 512))
+            md.is_file().then(|| (e.path(), crate::sys::allocated(&md)))
         })
         .collect()
 }
@@ -1933,13 +1933,16 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
 /// What clearing may touch. Every deletion goes through `check`, so a
 /// wrong path, a symlink or a mounted disk can never reach system files.
 struct Guard {
-    /// The home folder, and on macOS the user's own temp and cache folders.
+    /// The home folder, and on macOS the user's own temp and cache folders,
+    /// on Windows the user's own folders in each drive's Recycle Bin.
     roots: Vec<PathBuf>,
+    #[cfg(unix)]
     uid: u32,
 }
 
 impl Guard {
     /// None when clearing would be unsafe: running as root, or no real home.
+    #[cfg(unix)]
     fn new(home: &Path) -> Option<Guard> {
         let uid = unsafe { libc::geteuid() };
         if uid == 0 || !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
@@ -1948,6 +1951,33 @@ impl Guard {
         let mut roots = vec![home.to_path_buf()];
         roots.extend(darwin_dirs());
         Some(Guard { roots, uid })
+    }
+
+    /// None when clearing would be unsafe: no real home.
+    #[cfg(windows)]
+    fn new(home: &Path) -> Option<Guard> {
+        if !home.is_absolute() || home.parent().is_none() || !home.is_dir() {
+            return None;
+        }
+        let mut roots = vec![home.to_path_buf()];
+        roots.extend(
+            crate::win::drives()
+                .iter()
+                .filter_map(|drive| crate::fsops::recycle_bin(&drive.root)),
+        );
+        Some(Guard { roots })
+    }
+
+    /// Whether the user owns `md`. On Windows, everything below a root is
+    /// the user's: the home folder and the user's own Recycle Bin folders.
+    fn owns(&self, md: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        return md.uid() == self.uid;
+        #[cfg(windows)]
+        {
+            let _ = md;
+            true
+        }
     }
 
     /// The disk `path` is on, if it may be deleted: below a root, reached
@@ -1972,7 +2002,7 @@ impl Guard {
             }
         }
         let md = fs::symlink_metadata(path).ok()?;
-        (md.uid() == self.uid).then(|| md.dev())
+        self.owns(&md).then(|| crate::sys::device(&md))
     }
 }
 
@@ -2340,7 +2370,7 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
         return 0;
     };
     if !md.is_dir() {
-        return md.blocks() * 512 / md.nlink().max(1);
+        return crate::sys::disk_bytes(&md);
     }
     fs::read_dir(path).map_or(0, |entries| {
         entries.flatten().map(|e| dir_size(&e.path())).sum()
@@ -2439,8 +2469,8 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
     let Ok(md) = fs::symlink_metadata(path) else {
         return;
     };
-    if md.dev() != dev
-        || md.uid() != clear.guard.uid
+    if crate::sys::device(&md) != dev
+        || !clear.guard.owns(&md)
         || path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().contains(E5RT))
@@ -2449,14 +2479,15 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
     }
     if !md.is_dir() {
         clear.progress.show(path);
-        if fs::remove_file(path).is_ok() {
+        if remove_file(path, &md).is_ok() {
             // Same share-per-link counting as the scan.
-            (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
+            (clear.freed)(crate::sys::disk_bytes(&md));
         }
         return;
     }
     // Go's module cache is read-only; entries can't be removed until the
     // folder is writable again.
+    #[cfg(unix)]
     if md.mode() & 0o700 != 0o700 {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(md.mode() | 0o700));
     }
@@ -2465,6 +2496,32 @@ fn remove_all(path: &Path, dev: u64, clear: &Clear) {
         children.par_iter().for_each(|p| remove_all(p, dev, clear));
     }
     let _ = fs::remove_dir(path);
+}
+
+#[cfg(unix)]
+fn remove_file(path: &Path, _: &fs::Metadata) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// Windows won't delete a read-only file (Git's objects are) until it is
+/// writable, and removes a link to a folder, or a junction, as a folder.
+/// Either way only the link goes, never what it points to.
+#[cfg(windows)]
+fn remove_file(path: &Path, md: &fs::Metadata) -> std::io::Result<()> {
+    let mut perms = md.permissions();
+    if perms.readonly() {
+        // Windows has only the read-only flag, not Unix's mode bits.
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+    }
+    fs::remove_file(path).or_else(|err| {
+        if md.file_type().is_symlink() {
+            fs::remove_dir(path)
+        } else {
+            Err(err)
+        }
+    })
 }
 
 /// Deletes files under `dir` nothing has changed or read since `cutoff`, and
@@ -2494,8 +2551,8 @@ fn sweep_old(
             continue;
         };
         if skip.contains(&path)
-            || md.dev() != dev
-            || md.uid() != clear.guard.uid
+            || crate::sys::device(&md) != dev
+            || !clear.guard.owns(&md)
             || entry.file_name().to_string_lossy().contains(E5RT)
         {
             continue;
@@ -2509,8 +2566,8 @@ fn sweep_old(
             }
         } else if md.is_file() && unused_since(&md, cutoff) {
             clear.progress.show(&path);
-            if fs::remove_file(&path).is_ok() {
-                (clear.freed)(md.blocks() * 512 / md.nlink().max(1));
+            if remove_file(&path, &md).is_ok() {
+                (clear.freed)(crate::sys::disk_bytes(&md));
             }
         }
     }
@@ -2537,9 +2594,7 @@ fn old_size_before(dir: &Path, cutoff: SystemTime, skip: &[PathBuf]) -> u64 {
         .filter(|p| !skip.contains(p))
         .map(|p| match fs::symlink_metadata(&p) {
             Ok(md) if md.is_dir() => old_size_before(&p, cutoff, skip),
-            Ok(md) if md.is_file() && unused_since(&md, cutoff) => {
-                md.blocks() * 512 / md.nlink().max(1)
-            }
+            Ok(md) if md.is_file() && unused_since(&md, cutoff) => crate::sys::disk_bytes(&md),
             _ => 0,
         })
         .sum()
@@ -2588,6 +2643,7 @@ mod tests {
         fs::remove_dir_all(avd.parent().unwrap()).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn clearing_stays_inside_home() {
         let root = std::env::temp_dir().join(format!("bd-guard-{}", std::process::id()));

@@ -40,10 +40,18 @@ pub(super) fn locked(dir: &Path) -> bool {
     })
 }
 
+/// Chromium on Windows keeps no SingletonLock; a lock left there counts as
+/// running, so nothing is cleared from under an app.
+#[cfg(windows)]
+fn chromium_running(lock: &Path) -> bool {
+    lock.exists()
+}
+
 /// Whether the Chromium that made this SingletonLock still runs. The lock
 /// is a link to "hostname-pid", and one left by a crash stays behind, as
 /// test browsers often do. One made under another hostname is stale too:
 /// a running app would have used this one.
+#[cfg(unix)]
 fn chromium_running(lock: &Path) -> bool {
     let Ok(target) = fs::read_link(lock) else {
         // A plain file, or none at all.
@@ -674,6 +682,7 @@ fn old_kegs(prefix: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn finds_old_homebrew_versions() {
         let prefix = std::env::temp_dir().join(format!("bd-brew-{}", std::process::id()));

@@ -1150,7 +1150,7 @@ fn cell(buf: &mut Buffer, area: Rect, s: &str, right: bool, style: Style) {
 /// Writes `bytes` to `path` (through a symlink to its target), keeping its
 /// permissions. Returns the new modification time.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<Option<SystemTime>> {
-    let real = fs::canonicalize(path)?;
+    let real = dunce::canonicalize(path)?;
     let dir = real.parent().unwrap_or(Path::new("/"));
     let name = real
         .file_name()

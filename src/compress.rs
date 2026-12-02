@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufWriter, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -212,9 +212,37 @@ fn walk(items: &[PathBuf], meter: &mut Meter) -> io::Result<Vec<Item>> {
 /// folders, but compressed when picked on their own.
 fn junk(name: &OsStr) -> bool {
     matches!(
-        name.as_bytes(),
+        name.as_encoded_bytes(),
         b".DS_Store" | b"__MACOSX" | b".Spotlight-V100" | b".fseventsd" | b".Trashes"
-    ) || name.as_bytes().starts_with(b"._")
+    ) || name.as_encoded_bytes().starts_with(b"._")
+}
+
+/// When the item was last modified, in seconds since 1970.
+#[cfg(unix)]
+fn mtime(meta: &Metadata) -> i64 {
+    meta.mtime()
+}
+
+#[cfg(windows)]
+fn mtime(meta: &Metadata) -> i64 {
+    match meta
+        .modified()
+        .map(|t| t.duration_since(std::time::UNIX_EPOCH))
+    {
+        Ok(Ok(since)) => since.as_secs() as i64,
+        Ok(Err(before)) => -(before.duration().as_secs() as i64),
+        Err(_) => 0,
+    }
+}
+
+/// A path as a zip keeps it: with `/` between the parts, also on Windows.
+fn zip_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 /// The bytes of the files, and the files and links, as progress counts them.
@@ -256,25 +284,25 @@ fn write_zip(
         meter.start(item)?;
         let meta = &item.meta;
         let mut opts = SimpleFileOptions::default()
-            .unix_permissions(meta.mode())
-            .last_modified_time(dos_time(meta.mtime()))
+            .unix_permissions(crate::sys::mode(meta))
+            .last_modified_time(dos_time(mtime(meta)))
             .large_file(meta.len() >= u64::from(u32::MAX));
         if let Some(password) = password {
             opts = opts.with_aes_encryption(AesMode::Aes256, password);
         }
         // The zip's own date is local time to two seconds, so the exact one
         // goes along too, where Info-ZIP and lsd look for it.
-        let opts = match u32::try_from(meta.mtime()) {
+        let opts = match u32::try_from(mtime(meta)) {
             Ok(secs) => opts.with_extended_timestamp(Some(secs), None, None)?,
             Err(_) => opts.into_full_options(),
         };
-        let name = item.name.to_string_lossy();
+        let name = zip_path(&item.name);
         let kind = meta.file_type();
         if kind.is_dir() {
             zip.add_directory(name, opts)?;
         } else if kind.is_symlink() {
             let target = fs::read_link(&item.path).map_err(|err| about(&item.path, err))?;
-            zip.add_symlink(name, target.to_string_lossy(), opts)?;
+            zip.add_symlink(name, zip_path(&target), opts)?;
         } else {
             zip.start_file(name, opts)?;
             io::copy(&mut Counted::open(item, meter)?, &mut zip)?;
@@ -288,26 +316,19 @@ fn write_zip(
 /// The date a zip keeps for itself: local time, to two seconds, from 1980 to
 /// 2107. Outside those years it says 1980.
 fn dos_time(secs: i64) -> DateTime {
-    let t: libc::time_t = secs;
-    // SAFETY: tm is plain data, which localtime_r fills in.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are to live locals.
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+    let since = std::time::Duration::from_secs(secs.unsigned_abs());
+    let t = if secs >= 0 {
+        std::time::UNIX_EPOCH + since
+    } else {
+        std::time::UNIX_EPOCH - since
+    };
+    let Some(t) = crate::fmt::Local::at(t) else {
         return DateTime::DEFAULT;
-    }
-    let part = |v: i32| u8::try_from(v).unwrap_or(u8::MAX);
-    u16::try_from(tm.tm_year + 1900)
+    };
+    u16::try_from(t.year)
         .ok()
         .and_then(|year| {
-            DateTime::from_date_and_time(
-                year,
-                part(tm.tm_mon + 1),
-                part(tm.tm_mday),
-                part(tm.tm_hour),
-                part(tm.tm_min),
-                part(tm.tm_sec),
-            )
-            .ok()
+            DateTime::from_date_and_time(year, t.month, t.day, t.hour, t.minute, t.second).ok()
         })
         .unwrap_or(DateTime::DEFAULT)
 }
@@ -344,10 +365,13 @@ fn tar_into<W: Write>(out: W, list: &[Item], meter: &mut Meter) -> io::Result<W>
         meter.start(item)?;
         let meta = &item.meta;
         let mut h = tar::Header::new_gnu();
-        h.set_mode(meta.mode() & 0o7777);
-        h.set_uid(meta.uid().into());
-        h.set_gid(meta.gid().into());
-        h.set_mtime(u64::try_from(meta.mtime()).unwrap_or(0));
+        h.set_mode(crate::sys::mode(meta));
+        #[cfg(unix)]
+        {
+            h.set_uid(meta.uid().into());
+            h.set_gid(meta.gid().into());
+        }
+        h.set_mtime(u64::try_from(mtime(meta)).unwrap_or(0));
         h.set_size(0);
         let kind = meta.file_type();
         if kind.is_dir() {
@@ -425,6 +449,7 @@ fn invalid(msg: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use std::fs::FileTimes;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, UNIX_EPOCH};
@@ -440,12 +465,18 @@ mod tests {
         let photos = tmp.path().join("photos");
         fs::create_dir_all(photos.join("2024")).unwrap();
         fs::write(photos.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
-        fs::set_permissions(photos.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(photos.join("2024/a.txt"), "hello").unwrap();
         fs::write(photos.join(".DS_Store"), "junk").unwrap();
-        symlink("run.sh", photos.join("link")).unwrap();
+        // Windows has no executable bit, and makes links only for an admin.
+        #[cfg(unix)]
+        {
+            fs::set_permissions(photos.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+            symlink("run.sh", photos.join("link")).unwrap();
+        }
         let old = UNIX_EPOCH + Duration::from_secs(MTIME);
-        File::open(photos.join("run.sh"))
+        File::options()
+            .write(true)
+            .open(photos.join("run.sh"))
             .unwrap()
             .set_times(FileTimes::new().set_modified(old))
             .unwrap();
@@ -490,14 +521,17 @@ mod tests {
             assert_eq!(fs::read(photos.join("2024/a.txt")).unwrap(), b"hello");
             assert_eq!(fs::read(back.join("notes.txt")).unwrap(), b"notes");
             let run = fs::metadata(photos.join("run.sh")).unwrap();
-            assert_eq!(run.permissions().mode() & 0o777, 0o755, "{name}");
             let mtime = run.modified().unwrap();
             assert_eq!(mtime, UNIX_EPOCH + Duration::from_secs(MTIME), "{name}");
-            assert_eq!(
-                fs::read_link(photos.join("link")).unwrap(),
-                Path::new("run.sh"),
-                "{name}: a link, not a copy"
-            );
+            #[cfg(unix)]
+            {
+                assert_eq!(run.permissions().mode() & 0o777, 0o755, "{name}");
+                assert_eq!(
+                    fs::read_link(photos.join("link")).unwrap(),
+                    Path::new("run.sh"),
+                    "{name}: a link, not a copy"
+                );
+            }
             assert!(!photos.join(".DS_Store").exists(), "{name}");
         }
     }
@@ -606,10 +640,13 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::Interrupted);
             assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
         }
-        let secret = tmp.path().join("photos/2024/a.txt");
-        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
-        let err = make(&items, &out, "a.zip", Kind::Zip).unwrap_err();
-        assert!(err.to_string().starts_with("a.txt: "), "{err}");
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        #[cfg(unix)]
+        {
+            let secret = tmp.path().join("photos/2024/a.txt");
+            fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+            let err = make(&items, &out, "a.zip", Kind::Zip).unwrap_err();
+            assert!(err.to_string().starts_with("a.txt: "), "{err}");
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        }
     }
 }

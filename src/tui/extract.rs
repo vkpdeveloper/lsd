@@ -164,20 +164,20 @@ fn file_name(path: &Path) -> String {
 
 /// "~/Downloads/photos" for a path in the home folder.
 pub(super) fn tilde(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::places::home_dir();
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         None => path.display().to_string(),
     }
 }
 
 /// A typed path: `~` is home, and relative paths start at `base`.
 fn expand(text: &str, base: &Path) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::places::home_dir();
     match (text, home) {
         ("~", Some(home)) => home,
-        (t, Some(home)) if t.starts_with("~/") => home.join(&t[2..]),
+        (t, Some(home)) if let Some(rest) = crate::places::below_home(t) => home.join(rest),
         (t, _) => base.join(t),
     }
 }

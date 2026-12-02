@@ -206,8 +206,8 @@ fn label(app: &App, action: Action) -> String {
         Action::NewFolder => "New folder",
         // Items in the Trash already.
         Action::Trash if app.showing_trash() => "Delete for good",
-        Action::Trash => "Move to Trash",
-        Action::EmptyTrash => "Empty Trash",
+        Action::Trash => return format!("Move to {}", crate::fsops::TRASH),
+        Action::EmptyTrash => return format!("Empty {}", crate::fsops::TRASH),
         Action::PutBack => "Put Back",
         Action::Reveal => ui::REVEAL,
         Action::Tags => "Tags…",

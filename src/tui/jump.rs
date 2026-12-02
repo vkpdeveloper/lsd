@@ -156,7 +156,7 @@ pub fn z(app: &mut App, arg: &str) {
 /// zoxide keeps paths as they were added, symlinks and all; the browser
 /// works with resolved ones.
 fn go_to(app: &mut App, dir: &Path) {
-    match std::fs::canonicalize(dir) {
+    match dunce::canonicalize(dir) {
         Ok(dir) if dir.is_dir() => app.go(dir),
         _ => app.fail(format!("No such folder: {}", dir.display())),
     }

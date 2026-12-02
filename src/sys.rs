@@ -159,15 +159,23 @@ pub fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::{symlink_dir, symlink_file};
         let dir = link
             .parent()
             .is_some_and(|parent| parent.join(target).is_dir());
-        if dir {
-            symlink_dir(target, link)
-        } else {
-            symlink_file(target, link)
-        }
+        symlink_as(target, link, dir)
+    }
+}
+
+/// Makes a Windows symlink to a folder (`dir`) or to a file. The target may
+/// come from Unix, and Windows follows a link only through backslashes.
+#[cfg(windows)]
+pub fn symlink_as(target: &Path, link: &Path, dir: bool) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let target: PathBuf = target.components().collect();
+    if dir {
+        symlink_dir(target, link)
+    } else {
+        symlink_file(target, link)
     }
 }
 

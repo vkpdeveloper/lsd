@@ -442,10 +442,27 @@ impl Side {
         }
     }
 
-    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+    /// Makes `link` here a link like `src` on `from`.
+    fn copy_link(&self, from: &Side, src: &Path, link: &Path) -> io::Result<()> {
+        let target = from.read_link(src)?;
         match self {
-            Side::Local => crate::sys::symlink(target, link),
-            Side::Remote(s) => s.symlink(target, link),
+            // Windows makes a link to a folder and one to a file
+            // differently, for good, and the target may not be copied yet,
+            // so the source tells which.
+            #[cfg(windows)]
+            Side::Local => crate::sys::symlink_as(&target, link, from.leads_to_dir(src)),
+            #[cfg(unix)]
+            Side::Local => crate::sys::symlink(&target, link),
+            Side::Remote(s) => s.symlink(&target, link),
+        }
+    }
+
+    /// Whether `p` is a folder, or a link that leads to one.
+    #[cfg(windows)]
+    fn leads_to_dir(&self, p: &Path) -> bool {
+        match self {
+            Side::Local => p.is_dir(),
+            Side::Remote(s) => s.stat(p).is_ok_and(|a| a.is_dir()),
         }
     }
 
@@ -672,7 +689,7 @@ fn copy_tree(
         }
         Kind::Link => {
             watch.start_file(src)?;
-            to.symlink(&from.read_link(src)?, dest)?;
+            to.copy_link(from, src, dest)?;
             *made = true;
             watch.file_done(0);
             Ok(())

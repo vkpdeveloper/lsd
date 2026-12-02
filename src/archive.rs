@@ -506,17 +506,39 @@ impl Out<'_> {
 
     fn finish(mut self) -> io::Result<u64> {
         let mut made = Vec::new();
-        for (rel, target) in &self.links {
-            // Everything else is unpacked by now, so on Windows the target
-            // is there to tell a link to a folder from one to a file.
-            match crate::sys::symlink(target, &self.root.join(rel)) {
-                Ok(()) => made.push((rel.clone(), target.clone())),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Err(clash(rel)),
-                // Windows makes links only in Developer Mode or for an
-                // admin. The archive's other items still come out.
-                Err(err) if cfg!(windows) && err.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {}
-                Err(err) => return Err(err),
+        let mut queue = std::mem::take(&mut self.links);
+        // Everything else is unpacked by now, so on Windows the target is
+        // there to tell a link to a folder from one to a file, which can't
+        // change once it's made. A link to another link waits for that one:
+        // each round makes those whose target is there, and once none is,
+        // the rest.
+        let there = |(rel, target): &(PathBuf, PathBuf)| {
+            !cfg!(windows)
+                || self
+                    .root
+                    .join(rel)
+                    .parent()
+                    .is_some_and(|dir| dir.join(target).exists())
+        };
+        while !queue.is_empty() {
+            let (mut now, mut later): (Vec<_>, Vec<_>) = queue.into_iter().partition(there);
+            if now.is_empty() {
+                std::mem::swap(&mut now, &mut later);
             }
+            for (rel, target) in now {
+                match crate::sys::symlink(&target, &self.root.join(&rel)) {
+                    Ok(()) => made.push((rel, target)),
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(clash(&rel));
+                    }
+                    // Windows makes links only in Developer Mode or for an
+                    // admin. The archive's other items still come out.
+                    Err(err) if cfg!(windows) && err.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            queue = later;
         }
         self.links = made;
         // Each link was checked on its own, but one can point through
@@ -1111,12 +1133,40 @@ mod tests {
                 continue;
             }
             let archive = make(tmp.path(), name, items);
-            let (_, result) = unpack_to(&archive, UNLIMITED);
+            let (out, result) = unpack_to(&archive, UNLIMITED);
+            // Windows takes the `..`s out of a link's target before it
+            // follows the links in it, so there "z" can't climb out through
+            // "a", and leads nowhere.
+            if cfg!(windows) && *name == "chain.tar" {
+                result.unwrap();
+                assert!(!out.join("z").exists());
+                continue;
+            }
             let err = result.expect_err(name);
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{name}: {err}");
         }
         assert_eq!(fs::read(tmp.path().join("secret")).unwrap(), b"x");
         assert!(!Path::new("/tmp/evil").exists());
+    }
+
+    /// On Windows a link is to a folder or to a file once and for all, so a
+    /// link to a link to a folder must wait for that one.
+    #[test]
+    fn a_link_to_a_link_to_a_folder_works() {
+        let tmp = TempDir::new();
+        if !tmp.links_work() {
+            return;
+        }
+        let items = [
+            Link("first", "second"),
+            Link("second", "real"),
+            Dir("real/"),
+            File("real/a.txt", b"hello", 0o644),
+        ];
+        let archive = make(tmp.path(), "chain.tar", &items);
+        let (out, result) = unpack_to(&archive, UNLIMITED);
+        result.unwrap();
+        assert_eq!(fs::read(out.join("first/a.txt")).unwrap(), b"hello");
     }
 
     #[test]

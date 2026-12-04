@@ -1034,9 +1034,17 @@ const OPEN_APPS: &[OpenApp] = &[
     },
 ];
 
+/// What runs right now, read at most once per clean and shared by its
+/// items. On Unix each app asks pgrep instead.
+#[derive(Default)]
+struct Running {
+    #[cfg(windows)]
+    processes: std::sync::OnceLock<Option<String>>,
+}
+
 impl OpenApp {
     #[cfg(unix)]
-    fn open(&self) -> bool {
+    fn open(&self, _: &Running) -> bool {
         self.processes.iter().any(|p| {
             Command::new("/usr/bin/pgrep")
                 .args(["-f", p])
@@ -1048,8 +1056,8 @@ impl OpenApp {
     /// Looks through every process's path and command line, ignoring case
     /// as Windows does. When they can't be read, the app may be open.
     #[cfg(windows)]
-    fn open(&self) -> bool {
-        let Some(running) = processes() else {
+    fn open(&self, running: &Running) -> bool {
+        let Some(running) = running.processes.get_or_init(processes) else {
             return true;
         };
         self.processes
@@ -2128,10 +2136,11 @@ impl Chosen {
 pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>) {
     progress.start_cleaning();
     std::thread::spawn(move || {
+        let running = Running::default();
         std::thread::scope(|scope| {
             for chosen in chosen {
                 let i = chosen.item;
-                let (item, progress) = (&items[i], &*progress);
+                let (item, progress, running) = (&items[i], &*progress, &running);
                 scope.spawn(move || {
                     progress.set_cleaning(i, true);
                     let freed = |bytes: u64| {
@@ -2143,7 +2152,7 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                         }
                     };
                     let before = item.bytes();
-                    let open = item.app.filter(|a| a.open());
+                    let open = item.app.filter(|a| a.open(running));
                     let kept = Mutex::new(Vec::new());
                     if let Some(app) = open {
                         // Left for next time, after the app quits.
@@ -3281,6 +3290,15 @@ mod tests {
         assert_eq!(left, ["desktop.ini"]);
         assert!(home.join("mine").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The process list is how Windows tells whether an app is open.
+    #[cfg(windows)]
+    #[test]
+    fn lists_running_processes() {
+        let me = std::env::current_exe().unwrap();
+        let running = processes().expect("PowerShell lists processes");
+        assert!(running.contains(&me.to_string_lossy().to_lowercase()));
     }
 
     #[test]

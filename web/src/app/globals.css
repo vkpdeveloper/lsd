@@ -155,6 +155,28 @@ kbd {
   mask-image: radial-gradient(closest-side, #000 30%, transparent 96%);
 }
 
+.install-os {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.install-os button {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.install-os button:hover {
+  color: var(--color-fg);
+}
+.install-os button[aria-pressed="true"] {
+  border-color: var(--color-line);
+  background: color-mix(in srgb, var(--color-bg) 70%, #000);
+  color: var(--color-fg);
+}
+
 .install {
   display: flex;
   align-items: stretch;

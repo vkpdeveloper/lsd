@@ -66,7 +66,7 @@ token sends nothing.
 | Event | Sent when | Labels |
 | --- | --- | --- |
 | `$pageview`, `$pageleave` | The page is opened and left | PostHog's own |
-| `install_copied` | The install command is copied | `place`: top or bottom. `how`: button or selection |
+| `install_copied` | The install command is copied | `place`: top or bottom. `how`: button or selection. `os`: unix or windows |
 | `download_clicked` | A link to the releases is clicked | `place` |
 | `github_clicked` | A link to the repository is clicked | `place` |
 | `demo_used` | Something is done in the demo for the first time on a visit | `what`: `view:list`, `quicklook`, `trash` and so on |

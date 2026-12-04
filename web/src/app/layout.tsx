@@ -19,7 +19,7 @@ const openMono = localFont({
 
 const title = "LSD: a terminal file manager, like Finder with vim keys";
 const description =
-  "lsd is a free terminal file manager for macOS and Linux, like Finder with vim keys: thumbnails, previews, Quick Look, tabs and undo. Try it in your browser.";
+  "lsd is a free terminal file manager for macOS, Linux and Windows, like Finder with vim keys: thumbnails, previews, Quick Look, tabs and undo. Try it in your browser.";
 const image = {
   url: "/social-preview.png",
   width: 1200,

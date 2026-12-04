@@ -7,6 +7,7 @@
 // program's own counts, with the same secret as its token (see README.md).
 
 import type { PostHog } from "posthog-js";
+import type { Os } from "@/lib/links";
 
 const TOKEN = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN;
 const HOST = process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com";
@@ -39,7 +40,7 @@ export type Place = "header" | "top" | "bottom" | "footer";
 
 type Events = {
   /// The install command was copied, with the button or by selecting it.
-  install_copied: { place: Place; how: "button" | "selection" };
+  install_copied: { place: Place; how: "button" | "selection"; os: Os };
   download_clicked: { place: Place };
   github_clicked: { place: Place };
   /// Something was done in the demo for the first time on this visit:

@@ -1,6 +1,11 @@
-# Pushing a tag like v0.1.0 builds lsd for macOS, Linux and Windows and
-# publishes the binaries as a GitHub release. install.sh and install.ps1
-# download them from there.
+# Every push to main that passes CI and changes lsd itself becomes a release:
+# lsd built for macOS, Linux and Windows (x64 and ARM), published on GitHub.
+# install.sh and install.ps1 download it from there. Changes to only the
+# website, the video, the docs or CI don't make one.
+#
+# The version is the newest tag's plus one patch, unless Cargo.toml asks for
+# something higher, so a pull request can bump it to 0.2.0 by hand. The
+# release commits the version to main and tags that commit.
 #
 # Release asset names carry no version (lsd-<target>.tar.gz, or .zip for
 # Windows), so releases/latest/download/<name> always points at the newest
@@ -9,16 +14,70 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
-  # Run by hand to check the builds without publishing anything.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # Releases main now, even if nothing in lsd changed.
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# One release at a time. A run that waits behind another is replaced by a
+# newer one, which releases everything up to its commit.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
 jobs:
+  plan:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      last: ${{ steps.plan.outputs.last }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+
+      - id: plan
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          # A commit main has moved past gets released by main's own run.
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$SHA" ]; then
+            echo "::notice::$SHA isn't main's newest commit, so there's nothing to release here."
+            exit 0
+          fi
+          last=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          # Everything that goes into the binary, uninstall scripts included.
+          if [ "$FORCE" != true ] && git diff --quiet "$last" "$SHA" -- src Cargo.toml Cargo.lock uninstall.sh uninstall.ps1; then
+            echo "::notice::Nothing in lsd changed since $last."
+            exit 0
+          fi
+          tagged=${last#v}
+          wanted=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$wanted" != "$tagged" ] && [ "$(printf '%s\n' "$tagged" "$wanted" | sort -V | tail -1)" = "$wanted" ]; then
+            version=$wanted
+          else
+            IFS=. read -r major minor patch <<< "$tagged"
+            version=$major.$minor.$((patch + 1))
+          fi
+          echo "Releasing $version, after $last"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.version
     strategy:
       fail-fast: true
       matrix:
@@ -41,17 +100,19 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
 
-      - name: Check the tag matches Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/')
+      # The same edit the release job commits, so the binaries are built
+      # from exactly what gets tagged. Windows checkouts may have CRLF.
+      - name: Set the version
         run: |
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
-            exit 1
-          fi
+          perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' Cargo.toml
+          perl -0pi -e 's/(name = "lsd"\r?\nversion = )"[^"]*"/$1"$ENV{VERSION}"/' Cargo.lock
 
       # Not every runner image ships rustup, and the ones that do may lag.
       # rustup's shell installer doesn't run on Windows, which has an
@@ -91,7 +152,10 @@ jobs:
 
       - name: Run it
         if: matrix.target != 'x86_64-apple-darwin'
-        run: target/${{ matrix.target }}/release/lsd --version
+        run: |
+          got=$(target/${{ matrix.target }}/release/lsd --version | tr -d '\r')
+          echo "$got"
+          [ "$got" = "lsd $VERSION" ]
 
       - name: Package
         if: runner.os != 'Windows'
@@ -120,23 +184,111 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [plan, build]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      LAST: ${{ needs.plan.outputs.last }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      # A draft, so the notes can be written before anyone sees it.
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # What changed, from the feat and fix commits since the last release.
+      # The website's and the video's don't count.
+      - name: Write the notes
+        run: |
+          changes() {
+            git log --no-merges --format=%s "$LAST..$SHA" |
+              grep -E "^$1(\([a-z-]+\))?: " |
+              grep -vE "^$1\((web|video)\): " |
+              sed -E 's/^[a-z]+(\([^)]*\))?: /- /'
+          }
+          new=$(changes feat || true)
+          fixed=$(changes fix || true)
+          {
+            echo 'Tell us what to fix with `:fix`.'
+            echo
+            echo '## Update'
+            echo
+            echo '```sh'
+            echo 'lsd --update'
+            echo '```'
+            echo
+            echo 'Or install it fresh. On macOS and Linux:'
+            echo
+            echo '```sh'
+            echo 'curl -fsSL https://lsd.today/install.sh | sh'
+            echo '```'
+            echo
+            echo 'On Windows, in PowerShell:'
+            echo
+            echo '```powershell'
+            echo 'irm https://lsd.today/install.ps1 | iex'
+            echo '```'
+            if [ -n "$new" ]; then
+              printf '\n## New\n\n%s\n' "$new"
+            fi
+            if [ -n "$fixed" ]; then
+              printf '\n## Fixed\n\n%s\n' "$fixed"
+            fi
+            echo
+            echo '## Files'
+            echo
+            echo '| File | For |'
+            echo '| --- | --- |'
+            echo '| `lsd-aarch64-apple-darwin.tar.gz` | Mac with Apple silicon |'
+            echo '| `lsd-x86_64-apple-darwin.tar.gz` | Mac with Intel |'
+            echo '| `lsd-x86_64-unknown-linux-musl.tar.gz` | Linux on x86_64, any distro |'
+            echo '| `lsd-aarch64-unknown-linux-musl.tar.gz` | Linux on ARM, any distro |'
+            echo '| `lsd-x86_64-pc-windows-msvc.zip` | Windows on x64 |'
+            echo '| `lsd-aarch64-pc-windows-msvc.zip` | Windows on ARM |'
+            echo
+            echo "**All changes:** https://github.com/$GITHUB_REPOSITORY/compare/$LAST...v$VERSION"
+          } > notes.md
+          cat notes.md
+
+      # The version goes on main in its own commit, tagged. Both are pushed
+      # together, so if main moved on in the meantime neither lands, and the
+      # run for main's newer commit releases this along with it. A rerun
+      # after the push finds the tag and goes straight to the release.
+      - name: Tag the release
+        id: tag
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION is already tagged."
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m' Cargo.toml
+          perl -0pi -e 's/(name = "lsd"\r?\nversion = )"[^"]*"/$1"$ENV{VERSION}"/' Cargo.lock
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Nothing to commit when a pull request already set this version.
+          git diff --quiet || git commit -am "chore: release v$VERSION"
+          git tag "v$VERSION"
+          if git push --atomic origin HEAD:refs/heads/main "v$VERSION"; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$SHA" ]; then
+            echo "::notice::main moved on, so its next release includes this."
+          else
+            exit 1
+          fi
+
+      - name: Publish the release
+        if: steps.tag.outputs.pushed == 'true'
         run: |
           ls -l dist
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "v$VERSION" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --draft \
-            --title "lsd ${GITHUB_REF_NAME#v}" \
-            --notes "Binaries for $GITHUB_REF_NAME."
+            --verify-tag \
+            --latest \
+            --title "lsd $VERSION" \
+            --notes-file notes.md

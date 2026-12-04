@@ -34,19 +34,19 @@ const PRINTS: [command: string, does: string][] = [
 const QUESTIONS: [question: string, answer: string][] = [
   [
     "What is lsd?",
-    "lsd is a free, open source file manager that runs in a terminal on macOS and Linux. It shows files the way Finder does, with thumbnails, a sidebar, tabs, a preview pane and Quick Look, and you drive it with vim keys or the mouse. With a flag such as -l, or in a pipe, it prints a listing and exits, like ls.",
+    "lsd is a free, open source file manager that runs in a terminal on macOS, Linux and Windows. It shows files the way Finder does, with thumbnails, a sidebar, tabs, a preview pane and Quick Look, and you drive it with vim keys or the mouse. With a flag such as -l, or in a pipe, it prints a listing and exits, like ls.",
   ],
   [
     "Is this the lsd that Homebrew installs?",
-    "No. brew install lsd installs LSDeluxe (lsd-rs/lsd), a different project that replaces ls with a colored listing with icons. This lsd is a file manager, and it installs with the curl command on this page. Both put a command called lsd on your computer, and the one that comes first on your PATH runs.",
+    "No. brew install lsd installs LSDeluxe (lsd-rs/lsd), a different project that replaces ls with a colored listing with icons. This lsd is a file manager, and it installs with the command on this page. Both put a command called lsd on your computer, and the one that comes first on your PATH runs.",
   ],
   [
     "How do I install lsd?",
-    `Run ${INSTALL} in a terminal. It downloads lsd from the latest GitHub release, checks it against its SHA-256 and puts it in ~/.local/bin. lsd --update updates it and lsd --uninstall removes it.`,
+    `On macOS and Linux, run ${INSTALL.unix} in a terminal. It downloads lsd from the latest GitHub release, checks it against its SHA-256 and puts it in ~/.local/bin. On Windows, run ${INSTALL.windows} in PowerShell, and it goes in %LOCALAPPDATA%\\Programs\\lsd. lsd --update updates it and lsd --uninstall removes it.`,
   ],
   [
     "Which terminals show pictures?",
-    "Ghostty, kitty, Rex, WezTerm and iTerm2 show real pictures. Other terminals, such as Alacritty and Terminal.app, show colored half blocks instead. In tmux, pictures need allow-passthrough turned on, and lsd offers to do that.",
+    "Ghostty, kitty, Rex, WezTerm, iTerm2 and Windows Terminal show real pictures. Other terminals, such as Alacritty and Terminal.app, show colored half blocks instead. In tmux, pictures need allow-passthrough turned on, and lsd offers to do that.",
   ],
   [
     "What does lsd cost?",
@@ -64,7 +64,7 @@ const jsonLd = {
       "@id": `${SITE}/#site`,
       url: SITE,
       name: "lsd",
-      description: "The home of lsd, a terminal file manager for macOS and Linux.",
+      description: "The home of lsd, a terminal file manager for macOS, Linux and Windows.",
     },
     {
       "@type": "SoftwareApplication",
@@ -78,7 +78,7 @@ const jsonLd = {
       image: `${SITE}/social-preview.png`,
       applicationCategory: "UtilitiesApplication",
       applicationSubCategory: "Terminal file manager",
-      operatingSystem: "macOS, Linux",
+      operatingSystem: "macOS, Linux, Windows",
       programmingLanguage: "Rust",
       license: "https://opensource.org/license/mit",
       isAccessibleForFree: true,
@@ -136,7 +136,7 @@ export default function Home() {
           <div className="mt-8 max-w-[48rem]">
             <Install place="top" />
             <p className="mt-3 text-sm text-muted">
-              macOS on Apple silicon and Intel, Linux on x86_64 and ARM. Or{" "}
+              macOS on Apple silicon and Intel, Linux and Windows on x86_64 and ARM. Or{" "}
               <Out className="link underline" href={RELEASES} event="download_clicked" place="top">
                 download a build
               </Out>

@@ -1,17 +1,25 @@
 # lsd
 
-> lsd is a free, open source file manager for the terminal, on macOS and Linux. It opens a Finder window in your terminal, with thumbnails, vim keys, a preview pane, Quick Look and file operations. With a flag, or in a pipe, it prints files with thumbnails, like `ls`. The name is `ls` + display. It is written in Rust and MIT licensed. Website: https://lsd.today. Code: https://github.com/vkpdeveloper/lsd.
+> lsd is a free, open source file manager for the terminal, on macOS, Linux and Windows. It opens a Finder window in your terminal, with thumbnails, vim keys, a preview pane, Quick Look and file operations. With a flag, or in a pipe, it prints files with thumbnails, like `ls`. The name is `ls` + display. It is written in Rust and MIT licensed. Website: https://lsd.today. Code: https://github.com/vkpdeveloper/lsd.
 
-This is not LSDeluxe (https://github.com/lsd-rs/lsd), the `ls` replacement that `brew install lsd` installs. The two projects are unrelated and both install a command called `lsd`. This lsd is a file manager by vkpdeveloper, and it installs with the command below, not with Homebrew.
+This is not LSDeluxe (https://github.com/lsd-rs/lsd), the `ls` replacement that `brew install lsd` installs. The two projects are unrelated and both install a command called `lsd`. This lsd is a file manager by vkpdeveloper, and it installs with the commands below, not with Homebrew.
 
 ## Install
+
+On macOS and Linux:
 
 ```sh
 curl -fsSL https://lsd.today/install.sh | sh
 ```
 
-- Works on macOS (Apple silicon and Intel) and Linux (x86_64 and ARM, any distro).
-- Downloads lsd from the latest GitHub release, checks it against its SHA-256 and puts it in `~/.local/bin`.
+On Windows, in PowerShell:
+
+```powershell
+irm https://lsd.today/install.ps1 | iex
+```
+
+- Works on macOS (Apple silicon and Intel), Linux (x86_64 and ARM, any distro) and Windows 10 and 11 (x64 and ARM).
+- Downloads lsd from the latest GitHub release and checks it against its SHA-256. It goes in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\lsd` on Windows.
 - `lsd --update` updates it. `lsd --uninstall` removes it.
 - From source: `cargo install --locked --git https://github.com/vkpdeveloper/lsd lsd`
 
@@ -56,7 +64,7 @@ lsd --df            # what fills the disk, and what can be cleared
 - [README](https://raw.githubusercontent.com/vkpdeveloper/lsd/main/README.md): the full manual, with every key, setting and feature
 - [Website](https://lsd.today): a copy of lsd you can try in the browser, on a pretend disk
 - [Source code](https://github.com/vkpdeveloper/lsd)
-- [Releases](https://github.com/vkpdeveloper/lsd/releases): builds for macOS and Linux, and what changed
+- [Releases](https://github.com/vkpdeveloper/lsd/releases): builds for macOS, Linux and Windows, and what changed
 - [License](https://github.com/vkpdeveloper/lsd/blob/main/LICENSE): MIT
 
 ## Optional

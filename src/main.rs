@@ -39,7 +39,6 @@ mod zoxide;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -292,16 +291,38 @@ fn main() -> ExitCode {
 }
 
 /// `--picker` prints what was picked, which `$(lsd --picker)` captures, so
-/// the browser can't draw on stdout. fd 1 becomes the terminal, for the
+/// the browser can't draw on stdout. Stdout becomes the terminal, for the
 /// browser and any program it hands the terminal to (Leaf, the editor), and
 /// the real stdout is kept for the paths.
+#[cfg(unix)]
 fn picker_stdout() -> io::Result<File> {
+    use std::os::fd::{AsFd, AsRawFd};
+
     let tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
     let out = io::stdout().as_fd().try_clone_to_owned()?;
     // SAFETY: both are open descriptors. fd 1 is replaced, not closed.
     if unsafe { libc::dup2(tty.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(File::from(out))
+}
+
+/// On Windows the console is `CONOUT$`, made the standard output handle.
+/// std, crossterm and child processes all look that handle up when they
+/// use it.
+#[cfg(windows)]
+fn picker_stdout() -> io::Result<File> {
+    use std::os::windows::io::{AsHandle, IntoRawHandle};
+    use windows_sys::Win32::System::Console::{STD_OUTPUT_HANDLE, SetStdHandle};
+
+    let console = OpenOptions::new().read(true).write(true).open("CONOUT$")?;
+    let out = io::stdout().as_handle().try_clone_to_owned()?;
+    // SAFETY: an open console handle, which stays open as stdout until exit.
+    if unsafe { SetStdHandle(STD_OUTPUT_HANDLE, console.into_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // `main` turned on escape sequences for the old stdout, a pipe.
+    win::enable_vt();
     Ok(File::from(out))
 }
 

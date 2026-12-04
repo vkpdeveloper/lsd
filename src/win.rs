@@ -494,8 +494,9 @@ pub fn user_sid() -> Option<String> {
 pub const DETACHED: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
 
 /// Every running process: its id and the program it runs. That is the full
-/// path when Windows shows it, else only the file name, as for a program
-/// run as administrator.
+/// path for every program of this user, even one run as administrator, and
+/// only the file name for other users' programs and protected system ones.
+/// None when the list can't be read: it always holds at least the system.
 pub fn processes() -> Option<Vec<(u32, PathBuf)>> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -510,9 +511,11 @@ pub fn processes() -> Option<Vec<(u32, PathBuf)>> {
     // SAFETY: plain data, valid zeroed.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snapshot.0, &mut entry) } == 0 {
+        return None;
+    }
     let mut found = Vec::new();
-    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
-    while more {
+    loop {
         let pid = entry.th32ProcessID;
         let path = process_path(pid).unwrap_or_else(|| {
             let name = &entry.szExeFile;
@@ -520,7 +523,9 @@ pub fn processes() -> Option<Vec<(u32, PathBuf)>> {
             OsString::from_wide(&name[..len]).into()
         });
         found.push((pid, path));
-        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+        if unsafe { Process32NextW(snapshot.0, &mut entry) } == 0 {
+            break;
+        }
     }
     Some(found)
 }

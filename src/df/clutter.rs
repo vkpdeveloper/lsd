@@ -1060,7 +1060,7 @@ impl OpenApp {
 
 /// Every process's program, lowercased, one per line. Each starts with `\`
 /// so a pattern like `\steam.exe` also matches a bare file name, all
-/// Windows shows of a program run as administrator.
+/// Windows shows of another user's program.
 #[cfg(windows)]
 fn processes() -> Option<String> {
     let running = crate::win::processes()?;

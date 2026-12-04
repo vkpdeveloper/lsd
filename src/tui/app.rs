@@ -383,6 +383,10 @@ pub struct App {
     /// Quit with `Q`: the folder is not written for `--cwd-file`, so the
     /// shell stays where it was.
     pub stay_put: bool,
+    /// `--picker`: Enter on a file picks it, or the marked items, and quits.
+    pub picker: bool,
+    /// What was picked, which lsd prints on quit.
+    pub picked: Vec<PathBuf>,
     pub tabs: Tabs,
     pub keymap: Keymap,
     /// The settings in the config file, which the browser starts with.
@@ -488,6 +492,8 @@ impl App {
             finder: Finder::new(tx.clone()),
             quit: false,
             stay_put: false,
+            picker: false,
+            picked: Vec::new(),
             tabs: Tabs::default(),
             keymap: Keymap::default(),
             prefs: Prefs::default(),
@@ -1385,10 +1391,28 @@ impl App {
         let Some(e) = self.current().cloned() else {
             return;
         };
+        if self.picker && !(e.is_dir && !e.name.ends_with(".app")) {
+            return self.pick_targets();
+        }
         if !e.is_dir && remote::is_remote(&e.path) {
             return self.open_remote(&e, false);
         }
         self.open_entry(&e);
+    }
+
+    /// Picks the marked items, or the selected one, and quits. Only real
+    /// paths on this machine: a server's files and an archive's (unpacked to
+    /// a folder that goes when lsd quits) are no use to whoever asked.
+    fn pick_targets(&mut self) {
+        let targets = self.targets();
+        if targets
+            .iter()
+            .any(|p| remote::is_remote(p) || self.arc.inside(p))
+        {
+            return self.fail("Only files on this computer can be picked");
+        }
+        self.picked = targets;
+        self.quit = true;
     }
 
     fn open_entry(&mut self, e: &Entry) {

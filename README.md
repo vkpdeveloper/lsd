@@ -129,6 +129,18 @@ It makes `lsd` a shell function that runs lsd and then moves your shell to
 the folder you were in when you quit. Quit with `Q` to stay where you were.
 Printing (`lsd -l`, `lsd data.json`, `lsd | head`) works as before.
 
+## Picker
+
+`lsd --picker` opens lsd as a file picker. Enter on a file prints its path
+and quits, so other commands can use it. Mark several with `m` to print
+them all, one per line. Enter on a folder still goes into it, and quitting
+without picking prints nothing.
+
+```sh
+vim "$(lsd --picker)"
+lsd --picker ~/Downloads   # start in another folder
+```
+
 ## Browser keys
 
 The browser reads keys like vim. Counts work with moves and commands (`5j`,

@@ -760,7 +760,6 @@ index 1111111..2222222 100644
     /// Looking at it must not run them.
     #[test]
     fn a_repo_cannot_make_lsd_run_its_programs() {
-        use std::os::unix::fs::PermissionsExt;
         if Command::new("git").arg("--version").output().is_err() {
             return;
         }
@@ -797,7 +796,11 @@ index 1111111..2222222 100644
             ran.display()
         );
         std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let script = script.to_str().unwrap();
         git(&["config", "core.fsmonitor", script]);
         git(&["config", "diff.evil.textconv", script]);

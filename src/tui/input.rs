@@ -1270,6 +1270,7 @@ mod tests {
                 modified: None,
                 created: None,
                 mode: 0o644,
+                hidden_attr: false,
             })
             .collect();
         let sort = Sort::default();
@@ -1776,7 +1777,10 @@ mod tests {
         let mut app = app(ABC);
         app.trash = Some(trash.clone());
         press(&mut app, "E");
-        assert_eq!(app.status.as_ref().unwrap().text, "The Trash is empty");
+        assert_eq!(
+            app.status.as_ref().unwrap().text,
+            format!("The {} is empty", crate::fsops::TRASH)
+        );
 
         for name in ["x", "y", ".DS_Store"] {
             std::fs::write(trash.join(name), name).unwrap();
@@ -1804,6 +1808,7 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_keys_do_nothing_on_storage() {
         let mut app = app(&["a", "b", "c"]);

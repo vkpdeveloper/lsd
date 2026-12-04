@@ -1,8 +1,10 @@
-# Pushing a tag like v0.1.0 builds lsd for macOS and Linux and publishes the
-# binaries as a GitHub release. install.sh downloads them from there.
+# Pushing a tag like v0.1.0 builds lsd for macOS, Linux and Windows and
+# publishes the binaries as a GitHub release. install.sh and install.ps1
+# download them from there.
 #
-# Release asset names carry no version (lsd-<target>.tar.gz), so
-# releases/latest/download/<name> always points at the newest build.
+# Release asset names carry no version (lsd-<target>.tar.gz, or .zip for
+# Windows), so releases/latest/download/<name> always points at the newest
+# build.
 
 name: Release
 
@@ -31,7 +33,14 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -45,12 +54,23 @@ jobs:
           fi
 
       # Not every runner image ships rustup, and the ones that do may lag.
+      # rustup's shell installer doesn't run on Windows, which has an
+      # installer of its own.
       - name: Install Rust
         run: |
           if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
+            if [ "$RUNNER_OS" = Windows ]; then
+              host=$([ "$RUNNER_ARCH" = ARM64 ] && echo aarch64 || echo x86_64)-pc-windows-msvc
+              curl --proto '=https' --tlsv1.2 -sSfLo rustup-init.exe "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+              ./rustup-init.exe -y --profile minimal --default-toolchain none
+              rm rustup-init.exe
+              echo "$USERPROFILE\\.cargo\\bin" >> "$GITHUB_PATH"
+              export PATH="$USERPROFILE/.cargo/bin:$PATH"
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+              echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+              export PATH="$HOME/.cargo/bin:$PATH"
+            fi
           fi
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
           rustup default stable
@@ -74,16 +94,29 @@ jobs:
         run: target/${{ matrix.target }}/release/lsd --version
 
       - name: Package
+        if: runner.os != 'Windows'
         run: |
           name=lsd-${{ matrix.target }}.tar.gz
           cp LICENSE target/${{ matrix.target }}/release/
           tar -czf "$name" -C target/${{ matrix.target }}/release lsd LICENSE
           shasum -a 256 "$name" > "$name.sha256"
 
+      # A zip, which Windows opens without help, with its SHA-256 written
+      # the way shasum writes it.
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "lsd-${{ matrix.target }}.zip"
+          $dir = "target/${{ matrix.target }}/release"
+          Compress-Archive -Path "$dir/lsd.exe", LICENSE -DestinationPath $name
+          $hash = (Get-FileHash -Algorithm SHA256 $name).Hash.ToLower()
+          Set-Content -Path "$name.sha256" -Value "$hash  $name" -Encoding ascii
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: lsd-${{ matrix.target }}.tar.gz*
+          path: lsd-${{ matrix.target }}.*
           if-no-files-found: error
 
   release:

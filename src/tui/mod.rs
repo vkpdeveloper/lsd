@@ -47,8 +47,8 @@ use anyhow::Context;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::terminal::{
     self as cterm, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -94,7 +94,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<Vec<PathBuf>> {
     // Picking a file doesn't move the shell.
     let cwd_file = opts.cwd_file.filter(|_| !opts.picker);
     let start =
-        std::fs::canonicalize(&opts.start).with_context(|| format!("{}", opts.start.display()))?;
+        dunce::canonicalize(&opts.start).with_context(|| format!("{}", opts.start.display()))?;
     let (dir, select) = if start.is_dir() {
         (start, None)
     } else {
@@ -178,9 +178,9 @@ fn setup(kitty_keys: bool) -> anyhow::Result<Terminal<Backend>> {
         if kitty_keys {
             let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         }
+        let _ = paste_whole(&mut io::stdout(), false);
         let _ = execute!(
             io::stdout(),
-            DisableBracketedPaste,
             DisableMouseCapture,
             LeaveAlternateScreen,
             cursor::Show
@@ -189,19 +189,28 @@ fn setup(kitty_keys: bool) -> anyhow::Result<Terminal<Backend>> {
         hook(info);
     }));
     let mut out = BufWriter::with_capacity(1 << 16, io::stdout());
-    // Pastes come as one piece of text, not keys, so the SQL editor's normal
-    // mode doesn't take them for commands.
-    execute!(
-        out,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste,
-        cursor::Hide
-    )?;
+    execute!(out, EnterAlternateScreen, EnableMouseCapture)?;
+    paste_whole(&mut out, true)?;
+    execute!(out, cursor::Hide)?;
     if kitty_keys {
         execute!(out, PUSH_KEYS)?;
     }
     Ok(Terminal::new(CrosstermBackend::new(out))?)
+}
+
+/// Pastes come as one piece of text, not keys, so the SQL editor's normal
+/// mode doesn't take them for commands. crossterm reads Windows' console as
+/// keys only, so there the mode stays off and a paste is typed.
+fn paste_whole(out: &mut impl Write, on: bool) -> io::Result<()> {
+    #[cfg(unix)]
+    if on {
+        execute!(out, event::EnableBracketedPaste)?;
+    } else {
+        execute!(out, event::DisableBracketedPaste)?;
+    }
+    #[cfg(windows)]
+    let _ = (out, on);
+    Ok(())
 }
 
 /// Only what tells keys apart: key releases, and keys as codes instead of
@@ -215,13 +224,8 @@ fn restore(terminal: &mut Terminal<Backend>, cleanup: &[u8], kitty_keys: bool) {
     if kitty_keys {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(
-        out,
-        DisableBracketedPaste,
-        DisableMouseCapture,
-        LeaveAlternateScreen,
-        cursor::Show
-    );
+    let _ = paste_whole(out, false);
+    let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
     let _ = disable_raw_mode();
 }
 
@@ -427,12 +431,8 @@ impl Tui {
         if self.kitty_keys {
             execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
         }
-        execute!(
-            terminal.backend_mut(),
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            cursor::Show
-        )?;
+        paste_whole(terminal.backend_mut(), false)?;
+        execute!(terminal.backend_mut(), DisableMouseCapture, cursor::Show)?;
         disable_raw_mode()?;
         let mut signed = None;
         let result = match &handoff {
@@ -453,12 +453,9 @@ impl Tui {
             }
         };
         enable_raw_mode()?;
-        execute!(
-            terminal.backend_mut(),
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            cursor::Hide
-        )?;
+        execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+        paste_whole(terminal.backend_mut(), true)?;
+        execute!(terminal.backend_mut(), cursor::Hide)?;
         if self.kitty_keys {
             execute!(terminal.backend_mut(), PUSH_KEYS)?;
         }

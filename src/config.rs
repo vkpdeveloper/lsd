@@ -1,4 +1,5 @@
-//! The config file, `~/.config/lsd/config.toml`: settings at the top,
+//! The config file, `~/.config/lsd/config.toml` (`%APPDATA%\lsd` on
+//! Windows): settings at the top,
 //! `[keys]` for keys and `[actions."file"]` for your own actions. The
 //! settings screen writes it too, through toml_edit, changing only what it
 //! must, so comments and the order of the rest stay as they were.
@@ -17,9 +18,9 @@ use toml_edit::{Decor, Document, DocumentMut, Item, Key, RawString, Table, Table
 
 use crate::actions;
 use crate::entry::SortKey;
+use crate::fsops;
 use crate::glyph::Icons;
 use crate::tui::{GroupBy, View};
-use crate::{fsops, places};
 
 /// What a new file starts with.
 const HEADER: &str = "\
@@ -28,18 +29,15 @@ const HEADER: &str = "\
 # Scripts in the actions folder next to this file are your own actions.
 ";
 
-/// `$XDG_CONFIG_HOME/lsd`, else `~/.config/lsd`, on every system, as
-/// Ghostty does. It holds config.toml and the actions folder.
+/// `$XDG_CONFIG_HOME/lsd`, else `~/.config/lsd` on macOS and Linux, as
+/// Ghostty does, and `%APPDATA%\lsd` on Windows. It holds config.toml and
+/// the actions folder.
 pub fn dir() -> Option<PathBuf> {
     // Tests build many browsers, and must leave the real files alone.
     if cfg!(test) {
         return None;
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| places::home_dir().map(|home| home.join(".config")))?;
-    Some(base.join("lsd"))
+    crate::sys::base_dir(crate::sys::Base::Config).map(|base| base.join("lsd"))
 }
 
 /// The file as written, ready to change.

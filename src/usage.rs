@@ -1,7 +1,7 @@
 //! Anonymous usage counts, and feedback from `:fix`, sent to PostHog.
 //!
-//! Every event holds lsd's version, the system (macOS or Linux), its
-//! version and the processor, and nothing else about the computer: no
+//! Every event holds lsd's version, the system (macOS, Linux or Windows),
+//! its version and the processor, and nothing else about the computer: no
 //! names, paths, files, hosts or settings. Feedback adds what was typed and
 //! the terminal's name. Each event asks PostHog for no person profile and no
 //! location from the IP address, and the project is set to discard the
@@ -16,7 +16,9 @@
 //! Only release builds send: the key comes from the build, so `cargo run`
 //! and the tests never do.
 
-use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -88,7 +90,8 @@ fn feedback_event(text: &str) -> Value {
     let mut extra = Map::new();
     extra.insert("message".into(), text.into());
     let terminal = std::env::var("TERM_PROGRAM").or_else(|_| std::env::var("TERM"));
-    extra.insert("terminal".into(), terminal.ok().into());
+    let windows_terminal = std::env::var_os("WT_SESSION").map(|_| "Windows Terminal".to_string());
+    extra.insert("terminal".into(), terminal.ok().or(windows_terminal).into());
     event("feedback", &new_id(), extra)
 }
 
@@ -135,9 +138,12 @@ fn today() -> u64 {
 /// 128 random bits, in hex. It says nothing about the computer.
 fn new_id() -> String {
     let mut bytes = [0u8; 16];
+    #[cfg(unix)]
     if let Ok(mut random) = std::fs::File::open("/dev/urandom") {
         let _ = random.read_exact(&mut bytes);
     }
+    #[cfg(windows)]
+    crate::win::random(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -163,11 +169,19 @@ fn os() -> &'static str {
     match std::env::consts::OS {
         "macos" => "macOS",
         "linux" => "Linux",
+        "windows" => "Windows",
         other => other,
     }
 }
 
+/// Like "10.0.26100".
+#[cfg(windows)]
+fn os_version() -> Option<String> {
+    crate::win::os_version()
+}
+
 /// Like "26.1" on macOS, or "Ubuntu 24.04.1 LTS" on Linux.
+#[cfg(unix)]
 fn os_version() -> Option<String> {
     if cfg!(target_os = "macos") {
         let out = Command::new("sw_vers")
@@ -183,6 +197,7 @@ fn os_version() -> Option<String> {
 }
 
 /// os-release's `PRETTY_NAME`, without its quotes.
+#[cfg(unix)]
 fn pretty_name(os_release: &str) -> Option<String> {
     let line = os_release
         .lines()
@@ -288,6 +303,7 @@ mod tests {
         assert_eq!(Record::parse("not an id\n20500\n"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_linux_version_is_its_pretty_name() {
         let text = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n";

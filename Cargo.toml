@@ -18,12 +18,16 @@ base64 = "0.22"
 blake3 = "1.8"
 bzip2 = "0.6"
 clap = { version = "4.5", features = ["derive"] }
+# Sixel pictures (Windows Terminal): a 256-color palette for each picture.
+color_quant = "1.1"
 csv = "1.4"
+# Real paths from canonicalize, without the \\?\ prefix on Windows, which
+# other programs reject. On Unix it is std's.
+dunce = "1.0"
 # Find anywhere: fff's file search and grep.
 fff-search = { version = "0.11", default-features = false, features = ["ripgrep"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
-libc = "0.2"
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "encoder"] }
 # fff's matcher, to show which letters of a name matched.
 neo_frizbee = "0.13"
@@ -48,9 +52,32 @@ unicode-width = "0.2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "zstd", "xz", "aes-crypto"] }
 zstd = { version = "0.14", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # The freedesktop thumbnail cache names files by the MD5 of their URI.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 md5 = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 md5 = "0.8"

@@ -5,13 +5,14 @@
 //!   that first shows them. Over SSH the picture itself crosses the
 //!   connection, so it goes a few chunks at a time between frames instead,
 //!   and stops when it leaves the screen.
-//! - iTerm2: images sit on top of the text. Their cells are marked `Skip` so
-//!   ratatui never paints over them, and an image is only sent again when it
-//!   moves, changes, or was covered. When it goes away, its cells differ from
-//!   the `Skip` cells of the previous frame, so ratatui repaints them.
+//! - iTerm2 and Sixel: images sit on top of the text. Their cells are marked
+//!   `Skip` so ratatui never paints over them, and an image is only sent again
+//!   when it moves, changes, or was covered. When it goes away, its cells
+//!   differ from the `Skip` cells of the previous frame, so ratatui repaints
+//!   them. Sixel pictures are encoded once for each size they are shown at.
 //! - Text: colored half blocks, decoded on a worker thread.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use ratatui::buffer::{Buffer, CellDiffOption};
@@ -20,10 +21,10 @@ use ratatui::style::{Color, Modifier};
 
 use super::work::Loader;
 use crate::halfblock;
-use crate::iterm;
 use crate::kitty::{self, Graphics, IdMode, Transfer, Upload};
 use crate::term::{Protocol, Term};
 use crate::thumb::{self, Thumb};
+use crate::{iterm, sixel};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Placed {
@@ -45,12 +46,17 @@ pub struct Pics {
     uploads: VecDeque<Upload>,
     /// kitty ids placed while drawing this frame.
     drawn: HashSet<u32>,
-    /// iTerm2 images on screen after the last frame, and whether all of each is
-    /// visible.
+    /// iTerm2 or Sixel images on screen after the last frame, and whether all
+    /// of each is visible.
     shown: Vec<(Placed, bool)>,
-    /// iTerm2 images placed while drawing this frame.
+    /// iTerm2 or Sixel images placed while drawing this frame.
     placed: Vec<Placed>,
+    /// Sixel pictures by file and size in cells, as encoded already.
+    sixels: HashMap<(PathBuf, u16, u16), Vec<u8>>,
 }
+
+/// Sixel pictures kept encoded, a few screens' worth.
+const SIXELS: usize = 64;
 
 impl Pics {
     pub fn new(term: &Term) -> Pics {
@@ -64,6 +70,7 @@ impl Pics {
             drawn: HashSet::new(),
             shown: Vec::new(),
             placed: Vec::new(),
+            sixels: HashMap::new(),
         }
     }
 
@@ -118,7 +125,7 @@ impl Pics {
         }
         match self.protocol {
             Protocol::Kitty(g) => return self.kitty(buf, g, rect, thumb, bg).is_some(),
-            Protocol::Iterm { .. } => {
+            Protocol::Iterm { .. } | Protocol::Sixel => {
                 for pos in rect.positions() {
                     if let Some(c) = buf.cell_mut(pos) {
                         c.reset();
@@ -233,9 +240,9 @@ impl Pics {
                 }
             }
         }
-        let Protocol::Iterm { tmux } = self.protocol else {
+        if !matches!(self.protocol, Protocol::Iterm { .. } | Protocol::Sixel) {
             return Vec::new();
-        };
+        }
         let mut out = Vec::new();
         let mut shown = Vec::new();
         for p in std::mem::take(&mut self.placed) {
@@ -273,11 +280,12 @@ impl Pics {
                         c.set_diff_option(CellDiffOption::AlwaysUpdate);
                     }
                 }
-                if let Ok(png) = std::fs::read(&p.png) {
+                let mut image = Vec::new();
+                if self.image(&mut image, &p).is_some() {
                     out.extend_from_slice(
                         format!("\x1b7\x1b[{};{}H", p.rect.y + 1, p.rect.x + 1).as_bytes(),
                     );
-                    iterm::image(&mut out, tmux, &png, p.rect.width, p.rect.height);
+                    out.extend_from_slice(&image);
                     out.extend_from_slice(b"\x1b8");
                 }
             }
@@ -285,6 +293,33 @@ impl Pics {
         }
         self.shown = shown;
         out
+    }
+
+    /// The escape that draws `p` at the cursor, as iTerm2 or Sixel.
+    fn image(&mut self, out: &mut Vec<u8>, p: &Placed) -> Option<()> {
+        let (cols, rows) = (p.rect.width, p.rect.height);
+        match self.protocol {
+            Protocol::Iterm { tmux } => {
+                iterm::image(out, tmux, &std::fs::read(&p.png).ok()?, cols, rows);
+            }
+            Protocol::Sixel => {
+                let key = (p.png.clone(), cols, rows);
+                if !self.sixels.contains_key(&key) {
+                    if self.sixels.len() >= SIXELS {
+                        self.sixels.clear();
+                    }
+                    let (cw, ch) = self.cell;
+                    let w = u32::from(cols) * u32::from(cw);
+                    let h = u32::from(rows) * u32::from(ch);
+                    let mut data = Vec::new();
+                    sixel::image(&mut data, &p.png, w, h)?;
+                    self.sixels.insert(key.clone(), data);
+                }
+                out.extend_from_slice(&self.sixels[&key]);
+            }
+            Protocol::Kitty(_) | Protocol::Text => return None,
+        }
+        Some(())
     }
 
     /// True while a picture is still going out with [`Pics::pump`].

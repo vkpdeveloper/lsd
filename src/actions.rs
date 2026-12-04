@@ -1,8 +1,9 @@
 //! Your own actions: scripts in `~/.config/lsd/actions` that lsd offers on
 //! the items you pick, like "Convert to PNG" on 30 photos.
 //!
-//! A script works as soon as it is there and can run (`chmod +x`). Comments
-//! at its top can say how it is offered and run:
+//! A script works as soon as it is there and can run: marked executable
+//! (`chmod +x`), or on Windows a .ps1, .cmd, .bat or .exe file. Comments at
+//! its top can say how it is offered and run:
 //!
 //! ```sh
 //! #!/bin/sh
@@ -19,8 +20,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -136,10 +139,11 @@ pub fn header(text: &str) -> (Settings, Option<String>) {
     let mut problem = None;
     for (i, line) in text.lines().enumerate() {
         let line = line.trim();
-        if (i == 0 && line.starts_with("#!")) || line.is_empty() {
+        let first = i == 0 && (line.starts_with("#!") || line.eq_ignore_ascii_case("@echo off"));
+        if first || line.is_empty() {
             continue;
         }
-        let Some(comment) = line.strip_prefix('#').or_else(|| line.strip_prefix("//")) else {
+        let Some(comment) = comment_in(line) else {
             break;
         };
         let Some((key, value)) = comment.split_once(':') else {
@@ -154,6 +158,19 @@ pub fn header(text: &str) -> (Settings, Option<String>) {
         }
     }
     (settings, problem)
+}
+
+/// The text of a comment line: `#` or `//`, or `::` or `rem` in a batch file.
+fn comment_in(line: &str) -> Option<&str> {
+    if let Some(text) = ["#", "//", "::"]
+        .iter()
+        .find_map(|start| line.strip_prefix(start))
+    {
+        return Some(text);
+    }
+    let (word, text) = line.split_at_checked(3)?;
+    let rem = word.eq_ignore_ascii_case("rem");
+    (rem && (text.is_empty() || text.starts_with(char::is_whitespace))).then_some(text)
 }
 
 /// An action, ready to offer.
@@ -223,12 +240,30 @@ impl Action {
         batches
             .into_iter()
             .map(|batch| {
-                let mut cmd = Command::new(&self.path);
+                let mut cmd = program(&self.path);
                 cmd.args(batch).current_dir(dir).env("LSD_DIR", dir);
                 cmd
             })
             .collect()
     }
+}
+
+/// What runs the script: itself, or on Windows PowerShell for a .ps1, which
+/// Windows would only open in Notepad.
+fn program(path: &Path) -> Command {
+    #[cfg(windows)]
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
+    {
+        let mut cmd = Command::new("powershell.exe");
+        // The policy is for scripts from elsewhere. This one the user put in
+        // lsd's folder to run, as `chmod +x` says on Unix.
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(path);
+        return cmd;
+    }
+    Command::new(path)
 }
 
 /// "convert_to-png.sh" is "Convert to png".
@@ -275,7 +310,8 @@ fn glob(pattern: &str, name: &str) -> bool {
 pub struct Found {
     /// By name.
     pub actions: Vec<Action>,
-    /// Scripts that can't run yet, as they aren't executable.
+    /// Scripts that can't run yet: not executable, or on Windows not a kind
+    /// Windows runs, like a shell script.
     pub idle: Vec<String>,
 }
 
@@ -296,7 +332,7 @@ pub fn scan(dir: &Path, config: &HashMap<String, Settings>) -> Found {
             continue;
         }
         let top = head(&path);
-        if meta.permissions().mode() & 0o111 == 0 {
+        if !crate::sys::runs(&path, &meta) {
             if top.starts_with("#!") {
                 found.idle.push(file);
             }
@@ -313,13 +349,18 @@ pub fn scan(dir: &Path, config: &HashMap<String, Settings>) -> Found {
     found
 }
 
-/// The start of a file, where a header would be.
+/// The start of a file, where a header would be. On Windows, without the
+/// byte order mark that editors there may write first.
 fn head(path: &Path) -> String {
     let mut bytes = Vec::new();
     if let Ok(file) = fs::File::open(path) {
         let _ = file.take(4096).read_to_end(&mut bytes);
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if cfg!(windows) && text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    text
 }
 
 // Running in the background
@@ -394,10 +435,13 @@ fn run_one(mut cmd: Command, go_on: &mut dyn FnMut() -> bool) -> io::Result<Ende
     let mut err = scratch()?;
     cmd.stdin(Stdio::null())
         .stdout(out.try_clone()?)
-        .stderr(err.try_clone()?)
-        // Its own group, so stopping it stops what it started too, and
-        // Ctrl-C in lsd never reaches it.
-        .process_group(0);
+        .stderr(err.try_clone()?);
+    // Its own group, so stopping it stops what it started too, and Ctrl-C in
+    // lsd never reaches it.
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(crate::win::DETACHED);
     let mut child = cmd.spawn()?;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -422,16 +466,38 @@ fn run_one(mut cmd: Command, go_on: &mut dyn FnMut() -> bool) -> io::Result<Ende
 
 fn stop(child: &mut Child) {
     // The group has the child's id, as it leads it.
+    #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM);
+    }
+    // Windows has no group to signal, so the child and everything it
+    // started are ended by process id.
+    #[cfg(windows)]
+    {
+        let tree = Command::new("taskkill.exe")
+            .args(["/T", "/F", "/PID"])
+            .arg(child.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(crate::win::DETACHED)
+            .status();
+        if !tree.is_ok_and(|status| status.success()) {
+            let _ = child.kill();
+        }
     }
     let _ = child.wait();
 }
 
 /// "exit code 2", or the signal that ended it.
 pub fn ended(status: ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match (status.code(), status.signal()) {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(windows)]
+    let signal: Option<i32> = None;
+    match (status.code(), signal) {
+        // Windows' own errors, like 0xC0000005, read best in hex.
+        (Some(code), _) if cfg!(windows) && code < 0 => format!("exit code {:#X}", code as u32),
         (Some(code), _) => format!("exit code {code}"),
         (None, Some(signal)) => format!("ended by signal {signal}"),
         (None, None) => "it didn’t finish".into(),
@@ -495,7 +561,11 @@ mod tests {
     fn script(dir: &Path, file: &str, text: &str) -> PathBuf {
         let path = dir.join(file);
         fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         path
     }
 
@@ -569,6 +639,25 @@ mod tests {
     }
 
     #[test]
+    fn batch_files_say_it_in_their_comments() {
+        let (s, problem) = header(
+            "@echo off\r\n\
+             :: name: Count them\r\n\
+             REM run: background\r\n\
+             rem\r\n\
+             echo %*\r\n\
+             :: each: yes\r\n",
+        );
+        assert_eq!(s.name.as_deref(), Some("Count them"));
+        assert_eq!(
+            (s.run, s.each, problem),
+            (Some(Run::Background), None, None)
+        );
+        assert_eq!(comment_in("remember"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn scan_finds_scripts_and_the_config_wins() {
         let dir = TempDir::new();
         script(
@@ -597,6 +686,7 @@ mod tests {
         assert_eq!(found.idle, ["idle.sh"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_background_run_gets_the_items_and_says_how_it_went() {
         let dir = TempDir::new();
@@ -646,11 +736,60 @@ mod tests {
         assert_eq!(runs.last().map(String::as_str), Some("b.txt"));
     }
 
+    /// PowerShell scripts, batch files and shell scripts, which Windows
+    /// can't run, as lsd finds and runs them there. The PowerShell one starts
+    /// with a byte order mark, as Windows editors may write.
+    #[cfg(windows)]
+    #[test]
+    fn windows_runs_its_own_kinds_of_script() {
+        let dir = TempDir::new();
+        script(
+            dir.path(),
+            "to-png.ps1",
+            "\u{feff}# name: Convert to PNG\n# run: background\nWrite-Output \"got $($args.Count)\"\n",
+        );
+        script(
+            dir.path(),
+            "list.cmd",
+            "@echo off\r\n:: name: List them\r\n\
+             for %%f in (%*) do echo %%~f>> \"%LSD_DIR%\\seen\"\r\n\
+             echo listed\r\n",
+        );
+        script(
+            dir.path(),
+            "fail.bat",
+            "@echo off\r\necho no, please 1>&2\r\nexit /b 3\r\n",
+        );
+        script(dir.path(), "idle.sh", "#!/bin/sh\n");
+        fs::write(dir.path().join("README"), "notes\n").unwrap();
+        let found = scan(dir.path(), &HashMap::new());
+        let names: Vec<&str> = found.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Convert to PNG", "Fail", "List them"]);
+        assert_eq!(found.idle, ["idle.sh"]);
+
+        let items = [dir.path().join("a b.txt"), dir.path().join("c.txt")];
+        let run =
+            |i: usize| run_in_background(&found.actions[i], dir.path(), &items, &mut |_| true);
+        assert_eq!(run(0), ("Convert to PNG: got 2".into(), false));
+        assert_eq!(run(1), ("Fail failed: no, please".into(), true));
+        assert_eq!(run(2), ("List them: listed".into(), false));
+        let seen = fs::read_to_string(dir.path().join("seen")).unwrap();
+        assert_eq!(
+            seen.lines().collect::<Vec<_>>(),
+            items.each_ref().map(|p| p.to_str().unwrap())
+        );
+    }
+
     #[test]
     fn a_background_run_can_be_stopped() {
         let dir = TempDir::new();
-        let path = script(dir.path(), "slow.sh", "#!/bin/sh\nsleep 30\n");
-        let slow = Action::new("slow.sh", path, Settings::default(), None);
+        let (file, text) = if cfg!(windows) {
+            ("slow.cmd", "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n")
+        } else {
+            ("slow.sh", "#!/bin/sh\nsleep 30\n")
+        };
+        let path = script(dir.path(), file, text);
+        let slow = Action::new(file, path, Settings::default(), None);
         let started = std::time::Instant::now();
         let (said, error) = run_in_background(&slow, dir.path(), &[], &mut |_| false);
         assert_eq!((said.as_str(), error), ("Stopped Slow", false));

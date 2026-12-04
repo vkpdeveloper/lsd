@@ -54,7 +54,9 @@ static HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub fn maybe(e: &Entry) -> bool {
     !e.is_dir
         && e.size >= 100
-        && e.mode & 0o170000 == 0o100000
+        // Only a regular file: reading a FIFO would wait forever. Windows
+        // keeps no file type in the mode, and has no FIFOs on its disks.
+        && (cfg!(windows) || e.mode & 0o170000 == 0o100000)
         && !crate::remote::is_remote(&e.path)
 }
 

@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-lsd is a file manager for the terminal, on macOS and Linux. It opens a Finder
-window in your terminal: a full browser with vim keys, a preview pane, Quick
+lsd is a file manager for the terminal, on macOS, Linux and Windows. It opens
+a Finder window in your terminal: a full browser with vim keys, a preview pane, Quick
 Look and file operations. It also prints files with real thumbnails, like
 `ls`. The name is `ls` + display. lsd is written in Rust, free, and MIT
 licensed.
@@ -17,8 +17,10 @@ that `brew install lsd` installs. See [Questions](#questions).
 Try it in your browser at [lsd.today](https://lsd.today).
 
 - Thumbnails for pictures, videos, PDFs, book covers and app icons, from
-  QuickLook on macOS and the freedesktop thumbnailers on Linux. Code and
-  JSON preview as colored text, and Markdown as formatted text.
+  QuickLook on macOS and the freedesktop thumbnailers on Linux. On Windows
+  lsd draws pictures and covers itself, and videos and PDFs with ffmpeg and
+  pdftoppm when they are installed. Code and JSON preview as colored text,
+  and Markdown as formatted text.
 - `.env` files preview with their values hidden. Press `zv` to show them.
 - Archives open like folders: `.zip`, `.tar`, and `.tar` with gzip, bzip2,
   xz or zstd. `X` extracts one. See [Archives](#archives).
@@ -27,8 +29,8 @@ Try it in your browser at [lsd.today](https://lsd.today).
 - SQLite databases open in an explorer: browse tables, edit rows, and run SQL
   with completion. See [Databases](#databases).
 - Web pages preview as the page itself, drawn by WebKit on macOS and by
-  Chrome, Chromium, Brave or Edge on Linux (`chrome-headless-shell` is
-  fastest). They load only files from the page's own folder and never touch
+  Chrome, Chromium, Brave or Edge on Linux and Windows
+  (`chrome-headless-shell` is fastest). They load only files from the page's own folder and never touch
   the network. Until the picture is ready, or with no browser, you see the
   source.
 - Icons, list, columns and gallery views, Finder-style dates, sizes and kinds.
@@ -45,7 +47,7 @@ Try it in your browser at [lsd.today](https://lsd.today).
   (kept in `~/.local/state/lsd/recent`), and disks.
 - Storage: what fills your disk and what can go, from caches and build
   folders to copies of your files, apps and Docker. `lsd --df` opens it. See
-  [Storage](#storage).
+  [Storage](#storage). Not on Windows yet.
 - PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.
@@ -93,6 +95,27 @@ curl -fsSL https://leaf.dipxsy.app | sh   # optional, for documents
 LSDeluxe, the `ls` replacement, also installs a command called `lsd`.
 Whichever comes first on your `PATH` wins.
 
+### Windows
+
+In PowerShell:
+
+```powershell
+irm https://lsd.today/install.ps1 | iex
+```
+
+It works on Windows 10 and 11, x64 and ARM. It downloads lsd from the
+latest release, checks it against its SHA-256, puts it in
+`%LOCALAPPDATA%\Programs\lsd` (or `$env:LSD_INSTALL_DIR`) and adds that
+folder to your `PATH`. It doesn't install Leaf. `lsd --update` and
+`lsd --uninstall` work as they do elsewhere, and so does:
+
+```powershell
+irm https://lsd.today/uninstall.ps1 | iex
+```
+
+Use [Windows Terminal](https://aka.ms/terminal), 1.22 or later, for
+pictures. See [Windows](#windows-1) for what differs there.
+
 ## Use
 
 ```sh
@@ -124,6 +147,7 @@ shell config:
 | zsh | `eval "$(lsd --init zsh)"` | `~/.zshrc` |
 | bash | `eval "$(lsd --init bash)"` | `~/.bashrc` |
 | fish | `lsd --init fish \| source` | `~/.config/fish/config.fish` |
+| PowerShell | `Invoke-Expression (& lsd --init powershell \| Out-String)` | `$PROFILE` |
 
 It makes `lsd` a shell function that runs lsd and then moves your shell to
 the folder you were in when you quit. Quit with `Q` to stay where you were.
@@ -236,7 +260,8 @@ key for the same thing and `x` removes one. `r` puts back the default, and
 you quit the editor.
 
 Every change is saved right away to `~/.config/lsd/config.toml`, or
-`$XDG_CONFIG_HOME/lsd/config.toml` when that is set. It is a
+`$XDG_CONFIG_HOME/lsd/config.toml` when that is set
+(`%APPDATA%\lsd\config.toml` on Windows). It is a
 [TOML](https://toml.io) file: settings at the top, keys in `[keys]`, and
 your [actions](#actions) in `[actions."file name"]`. A change on the settings
 screen touches only its own line, so your comments and order stay.
@@ -440,6 +465,11 @@ files = ["*.heic", "*.heif", "*.jpg"]
 key = "g>p"
 ```
 
+On Windows, actions are `.ps1`, `.cmd`, `.bat` and `.exe` files in
+`%APPDATA%\lsd\actions`. PowerShell scripts run with
+`-ExecutionPolicy Bypass`, since you put them there to run, and comments can
+also start with `::` or `rem`.
+
 lsd only runs a script you pick. In the background, the bottom line shows
 the last line it printed, or when it fails, the last line of its errors.
 `Ctrl-c` stops a script in the terminal and leaves lsd running.
@@ -488,8 +518,9 @@ items back to where they were.
 - If their name is taken there, they get a free one, like `notes 2.txt`.
   Nothing is overwritten.
 - If lsd doesn't know where an item came from, it says so and leaves it in
-  the Trash. On Linux that comes from the Trash's own record. On macOS, from
-  lsd's record of what it moved to the Trash, or else from Finder's.
+  the Trash. On Linux and Windows that comes from the Trash's own record.
+  On macOS, from lsd's record of what it moved to the Trash, or else from
+  Finder's.
 
 ## Groups
 
@@ -523,8 +554,8 @@ they stay as fast as `ls`.
 
 ## Storage
 
-Storage shows what fills your disk and what can be cleared. Open it with
-`lsd --df`, `gf`, `:df` or Storage in the sidebar. It takes the place of the
+Storage shows what fills your disk and what can be cleared, on macOS and
+Linux. Open it with `lsd --df`, `gf`, `:df` or Storage in the sidebar. It takes the place of the
 files, like a folder: the sidebar and tabs stay, and `Esc` or Back returns to
 where you were.
 
@@ -675,7 +706,8 @@ gets a number, like `notes 2.txt`.
 `#` adds and removes tags on the selected or marked items. On a Mac they're
 Finder's tags, colors included, so Finder shows what you set in lsd and the
 other way around. On Linux they're saved where KDE keeps them
-(`user.xdg.tags`). Type to filter or to make a new tag, `Enter` (or `Space`)
+(`user.xdg.tags`), and on Windows in the file itself, in an NTFS stream
+named `lsd.tags`. Type to filter or to make a new tag, `Enter` (or `Space`)
 puts a tag on or takes it off, and `Tab` changes its color.
 
 Tagged items show colored dots, and the sidebar lists your tags: pick one to
@@ -839,7 +871,8 @@ lsd uses the first of these that is set:
 3. `EDITOR`
 
 When none is set, it picks the first one installed of Neovim, Helix, Vim, vi
-and nano. A setting can carry options, like `export LSD_EDITOR="hx"` or
+and nano. On Windows the list is Neovim, Helix, Vim, nano, Microsoft Edit
+(`edit`) and Notepad, and the command runs through `cmd`. A setting can carry options, like `export LSD_EDITOR="hx"` or
 `export LSD_EDITOR="code --wait"`. `gx` still opens the file in its usual app.
 
 ## Terminals
@@ -848,6 +881,7 @@ and nano. A setting can carry options, like `export LSD_EDITOR="hx"` or
 | --- | --- |
 | Ghostty, kitty, Rex | kitty graphics |
 | WezTerm, iTerm2 | iTerm2 images |
+| Windows Terminal 1.22 and later | Sixel |
 | Alacritty, Terminal.app, others | Colored half blocks and emoji icons |
 
 In tmux, pictures and copying (`yp`, `yn`) need passthrough:
@@ -869,11 +903,33 @@ Press `d` at either question and lsd won't ask again. That's kept in
 `~/.local/state/lsd/fixes`.
 
 lsd tells the terminal which folder it shows, so a new tab or split in
-Ghostty, iTerm2, WezTerm, kitty or Terminal.app opens there. In tmux it sets
+Ghostty, iTerm2, WezTerm, kitty, Terminal.app or Windows Terminal opens
+there. In tmux it sets
 the pane's `#{pane_path}`.
 
-`LSD_IMAGES=kitty|iterm|text` picks the picture protocol yourself, and
+`LSD_IMAGES=kitty|iterm|sixel|text` picks the picture protocol yourself, and
 `LSD_ICONS=nerd|none` (or `--icons`) picks the text icons.
+
+## Windows
+
+lsd runs in Windows Terminal and in the older console, which shows colored
+half blocks instead of pictures. Where it keeps things:
+
+| | Folder |
+| --- | --- |
+| Settings, actions, the tags list | `%APPDATA%\lsd` |
+| Recent folders, undo, usage id | `%LOCALAPPDATA%\lsd` |
+| Thumbnails and copies from servers | `%LOCALAPPDATA%\lsd\cache` |
+
+What differs from macOS and Linux:
+
+- `D` moves items to the Recycle Bin, and `b` puts them back from there.
+- Tags need NTFS. On other disks they are kept only in lsd's list.
+- Storage isn't on Windows yet.
+- Text you paste arrives as typed keys, since Windows' console doesn't mark
+  pastes. In the SQL editor, paste in insert mode.
+- Making symbolic links needs Developer Mode or an admin. Without either,
+  archives unpack without their links.
 
 ## Feedback and usage stats
 
@@ -886,8 +942,8 @@ This is all that's sent:
 
 | | Sent |
 | --- | --- |
-| Both | lsd's version, macOS or Linux and its version, the processor |
-| The daily count | A random id, made on your computer and kept in `~/.local/state/lsd/usage`, so each user counts once |
+| Both | lsd's version, macOS, Linux or Windows and its version, the processor |
+| The daily count | A random id, made on your computer and kept in `~/.local/state/lsd/usage` (`%LOCALAPPDATA%\lsd\usage` on Windows), so each user counts once |
 | Feedback | What you typed and the terminal's name, under a new random id each time, so it can't be tied to the count |
 
 Never your name, files, folders, servers or settings. lsd asks PostHog,
@@ -905,8 +961,8 @@ Only the release builds send anything. lsd built from source doesn't.
 
 ### What is lsd?
 
-lsd is a free, open source file manager that runs in a terminal on macOS and
-Linux. It shows files the way Finder does, with thumbnails, a sidebar, tabs,
+lsd is a free, open source file manager that runs in a terminal on macOS,
+Linux and Windows. It shows files the way Finder does, with thumbnails, a sidebar, tabs,
 a preview pane and Quick Look, and you drive it with vim keys or the mouse.
 With a flag such as `-l`, or in a pipe, it prints a listing and exits, like
 `ls`.
@@ -922,9 +978,9 @@ LSDeluxe alone.
 
 ### Which terminals show pictures?
 
-Ghostty, kitty, Rex, WezTerm and iTerm2 show real pictures. Other terminals,
-such as Alacritty and Terminal.app, show colored half blocks instead. See
-[Terminals](#terminals).
+Ghostty, kitty, Rex, WezTerm, iTerm2 and Windows Terminal 1.22 or later show
+real pictures. Other terminals, such as Alacritty and Terminal.app, show
+colored half blocks instead. See [Terminals](#terminals).
 
 ### Can I try it without installing it?
 

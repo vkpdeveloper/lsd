@@ -68,21 +68,37 @@ impl Local {
             Ok(d) => d.as_secs() as i64,
             Err(e) => -(e.duration().as_secs() as i64),
         };
-        // Cast with `as _`: naming libc::time_t is a deprecation warning on musl.
-        let secs = secs as _;
-        // SAFETY: tm is plain old data, and localtime_r only writes into it.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
-            return None;
+        #[cfg(unix)]
+        {
+            // Cast with `as _`: naming libc::time_t is a deprecation warning on musl.
+            let secs = secs as _;
+            // SAFETY: tm is plain old data, and localtime_r only writes into it.
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+                return None;
+            }
+            Some(Local {
+                year: i64::from(tm.tm_year) + 1900,
+                month: (tm.tm_mon + 1) as u8,
+                day: tm.tm_mday as u8,
+                hour: tm.tm_hour as u8,
+                minute: tm.tm_min as u8,
+                second: tm.tm_sec as u8,
+            })
         }
-        Some(Local {
-            year: i64::from(tm.tm_year) + 1900,
-            month: (tm.tm_mon + 1) as u8,
-            day: tm.tm_mday as u8,
-            hour: tm.tm_hour as u8,
-            minute: tm.tm_min as u8,
-            second: tm.tm_sec as u8,
-        })
+        #[cfg(windows)]
+        {
+            let _ = secs;
+            let tm = crate::win::local_time(t)?;
+            Some(Local {
+                year: i64::from(tm.wYear),
+                month: tm.wMonth as u8,
+                day: tm.wDay as u8,
+                hour: tm.wHour as u8,
+                minute: tm.wMinute as u8,
+                second: tm.wSecond as u8,
+            })
+        }
     }
 
     /// Days since 1970-01-01 on the calendar (Howard Hinnant's
@@ -189,8 +205,10 @@ pub fn label_lines(name: &str, max: usize) -> Vec<String> {
 }
 
 /// `file://host/path` with percent-encoding, for OSC 8 links. Relative paths
-/// are made absolute, or clicking `./notes.txt` would open nothing.
+/// are made absolute, or clicking `./notes.txt` would open nothing. On
+/// Windows it is `file:///C:/path`, or `file://server/share` for a share.
 pub fn file_url(path: &Path) -> String {
+    #[cfg(unix)]
     static HOST: LazyLock<String> = LazyLock::new(hostname);
     static CWD: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_dir().ok());
     let joined;
@@ -202,12 +220,26 @@ pub fn file_url(path: &Path) -> String {
         _ => path,
     };
     let mut url = String::from("file://");
+    let bytes = path.as_os_str().as_encoded_bytes();
+    #[cfg(unix)]
     url.push_str(&HOST);
-    for b in path.as_os_str().as_encoded_bytes() {
+    #[cfg(windows)]
+    let bytes = match bytes.strip_prefix(br"\\") {
+        Some(share) => share,
+        None => {
+            url.push('/');
+            bytes
+        }
+    };
+    for b in bytes {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
                 url.push(*b as char)
             }
+            #[cfg(windows)]
+            b'\\' => url.push('/'),
+            #[cfg(windows)]
+            b':' => url.push(':'),
             _ => url.push_str(&format!("%{b:02X}")),
         }
     }
@@ -221,6 +253,7 @@ pub fn link_start(url: &str) -> String {
 
 pub const LINK_END: &str = "\x1b]8;;\x1b\\";
 
+#[cfg(unix)]
 fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for its full length and gethostname NUL-terminates on success.
@@ -239,12 +272,24 @@ mod tests {
     #[test]
     fn links_point_at_absolute_paths() {
         let cwd = std::env::current_dir().unwrap();
-        let url = file_url(Path::new("./my notes.txt"));
-        assert!(
-            url.ends_with(&format!("{}/my%20notes.txt", cwd.display())),
-            "{url}"
+        assert_eq!(
+            file_url(Path::new("./my notes.txt")),
+            format!("{}/my%20notes.txt", file_url(&cwd))
         );
         assert!(file_url(Path::new("/tmp/x")).ends_with("/tmp/x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_links_start_at_the_drive_or_the_share() {
+        assert_eq!(
+            file_url(Path::new(r"C:\Users\me\my notes.txt")),
+            "file:///C:/Users/me/my%20notes.txt"
+        );
+        assert_eq!(
+            file_url(Path::new(r"\\nas\photos\a b.jpg")),
+            "file://nas/photos/a%20b.jpg"
+        );
     }
 
     #[test]

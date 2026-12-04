@@ -3,7 +3,7 @@
 //! way ssh does.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// ssh stops at 16 levels of Include, and so does this.
 const DEPTH: usize = 16;
@@ -91,12 +91,13 @@ fn expand(arg: &str, ssh: &Path, home: &Path) -> PathBuf {
 }
 
 /// The files `pattern` names, sorted, where any part may hold `*` or `?`.
+/// It starts from the pattern's own top, which on Windows names the drive.
 fn glob(pattern: &Path) -> Vec<PathBuf> {
-    let mut found = vec![PathBuf::from("/")];
-    for part in pattern.components().skip(1) {
-        let part = part.as_os_str().to_string_lossy();
-        if !part.contains(['*', '?']) {
-            found.iter_mut().for_each(|p| p.push(&*part));
+    let mut found = vec![PathBuf::new()];
+    for component in pattern.components() {
+        let part = component.as_os_str().to_string_lossy();
+        if !matches!(component, Component::Normal(_)) || !part.contains(['*', '?']) {
+            found.iter_mut().for_each(|p| p.push(component));
             continue;
         }
         let mut next = Vec::new();

@@ -414,7 +414,12 @@ fn suggest(
     };
     let mut hints: Vec<_> = put_back.into_iter().collect();
     if app.showing_trash() {
-        hints.push((A::EmptyTrash, "Empty Trash"));
+        let empty = if cfg!(windows) {
+            "Empty Recycle Bin"
+        } else {
+            "Empty Trash"
+        };
+        hints.push((A::EmptyTrash, empty));
     }
     // An archive is more often unpacked than looked into.
     if !e.is_dir && archive::kind(&e.name).is_some() {
@@ -1125,7 +1130,13 @@ mod tests {
         let (mut app, _rx) = browse_in(dir);
         app.trash = Some(dir.to_path_buf());
         let hints = |app: &App| keys_of(&suggest(app, None, ALL).1);
-        assert_eq!(hints(&app)[..2], ["b Put Back", "E Empty Trash"]);
+        assert_eq!(
+            hints(&app)[..2],
+            [
+                "b Put Back".into(),
+                format!("E Empty {}", crate::fsops::TRASH)
+            ]
+        );
         app.marks.insert(dir.join("a"));
         assert_eq!(
             hints(&app),

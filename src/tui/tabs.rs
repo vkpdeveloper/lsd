@@ -332,6 +332,7 @@ mod tests {
         assert_eq!(f.app.cwd, f.root, "history goes back within the tab");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_tab_on_storage_stays_there() {
         let mut f = fixture("storage");

@@ -13,7 +13,6 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -102,12 +101,12 @@ impl Tmux {
     /// From `$TMUX`, which is "socket,pid,session".
     pub fn from_env() -> Option<Tmux> {
         let var = env::var_os("TMUX")?;
-        let socket = var.as_bytes().split(|&b| b == b',').next()?;
+        let socket = var.as_encoded_bytes().split(|&b| b == b',').next()?;
         if socket.is_empty() {
             return None;
         }
         Some(Tmux {
-            socket: PathBuf::from(std::ffi::OsStr::from_bytes(socket)),
+            socket: crate::sys::os_str(socket).into_owned().into(),
             pane: env::var_os("TMUX_PANE"),
         })
     }
@@ -271,7 +270,7 @@ impl Default for Iterm {
 const ALLOW_CLIPBOARD: &str = "AllowClipboardAccess";
 
 impl Iterm {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn at(plist: &Path) -> Iterm {
         Iterm {
             domain: plist.as_os_str().to_owned(),

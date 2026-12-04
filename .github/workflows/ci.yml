@@ -1,0 +1,108 @@
+# Checks every pull request, and main, on each system lsd runs on: the
+# formatting once, then clippy and the tests on macOS, Linux and Windows
+# (x64 and ARM). These builds have no PostHog key, so they never send
+# anything.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push cancels a pull request's older run, but every run on main
+# finishes, so a failure there is always seen.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo fmt --check
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      # Not every runner image ships rustup. rustup's shell installer
+      # doesn't run on Windows, which has an installer of its own.
+      - name: Install Rust
+        run: |
+          if ! command -v rustup >/dev/null; then
+            if [ "$RUNNER_OS" = Windows ]; then
+              host=$([ "$RUNNER_ARCH" = ARM64 ] && echo aarch64 || echo x86_64)-pc-windows-msvc
+              curl --proto '=https' --tlsv1.2 -sSfLo rustup-init.exe "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+              ./rustup-init.exe -y --profile minimal --default-toolchain none
+              rm rustup-init.exe
+              echo "$USERPROFILE\\.cargo\\bin" >> "$GITHUB_PATH"
+              export PATH="$USERPROFILE/.cargo/bin:$PATH"
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+              echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+              export PATH="$HOME/.cargo/bin:$PATH"
+            fi
+          fi
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
+      # Web page previews use Chrome on Linux and Windows. Its first start on
+      # a new machine takes longer than a preview may, so it starts once
+      # here. On Linux the image's chromium goes first: it is a bare snapshot
+      # that aborts there, as Ubuntu keeps it from making the namespaces its
+      # sandbox needs, and lsd would pick it before Google Chrome.
+      - name: Start Chrome once
+        if: runner.os != 'macOS'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo rm /usr/bin/chromium /usr/bin/chromium-browser
+            chrome=google-chrome
+          else
+            chrome="$(cygpath "$PROGRAMFILES")/Google/Chrome/Application/chrome.exe"
+          fi
+          "$chrome" --headless --disable-gpu --no-first-run --user-data-dir="$RUNNER_TEMP/chrome" --screenshot="$RUNNER_TEMP/blank.png" about:blank
+
+      - run: cargo test --locked
+
+      # lsd --uninstall runs uninstall.ps1 on the lsd that is running, which
+      # Windows won't delete, from a folder of its own on the temp folder's
+      # drive. install.ps1 needs a release with Windows builds, so here it
+      # is only parsed.
+      - name: Windows scripts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $parse = {
+            foreach ($script in 'install.ps1', 'uninstall.ps1') {
+              $errors = $null
+              [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script), [ref]$null, [ref]$errors) | Out-Null
+              if ($errors) { throw "${script}: $errors" }
+            }
+          }
+          & $parse
+          powershell -NoProfile -Command $parse
+          if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell can't parse them" }
+          $dir = Join-Path $env:LOCALAPPDATA 'lsd-ci-bin'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item target/debug/lsd.exe $dir
+          & "$dir/lsd.exe" --uninstall
+          if ($LASTEXITCODE -ne 0) { throw "lsd --uninstall failed: $LASTEXITCODE" }
+          if (Get-ChildItem $dir) { throw "left behind: $(Get-ChildItem $dir)" }

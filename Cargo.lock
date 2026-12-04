@@ -1578,7 +1578,9 @@ dependencies = [
  "blake3",
  "bzip2",
  "clap",
+ "color_quant",
  "csv",
+ "dunce",
  "fff-search",
  "flate2",
  "image",
@@ -1597,6 +1599,7 @@ dependencies = [
  "toml_edit",
  "two-face",
  "unicode-width",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]

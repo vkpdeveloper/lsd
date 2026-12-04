@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -117,7 +116,11 @@ fn say_none(app: &mut App) {
     } else if !app.actions.list.is_empty() {
         format!("No actions for {}", describe_items(&items))
     } else if let Some(idle) = app.actions.idle.first() {
-        format!("{idle} can’t run yet. Make it executable: chmod +x {idle}")
+        if cfg!(windows) {
+            format!("{idle} can’t run on Windows. Make it a .ps1, .cmd or .bat file")
+        } else {
+            format!("{idle} can’t run yet. Make it executable: chmod +x {idle}")
+        }
     } else if let Some(dir) = &app.actions.dir {
         format!("No actions yet. Put scripts in {}", tilde(dir))
     } else {
@@ -191,12 +194,12 @@ pub fn run_in_terminal(job: &Job) -> Result<(), String> {
     let mut failed = None;
     for mut cmd in job.action.commands(&job.dir, &job.items) {
         match cmd.status() {
-            Ok(status) if status.success() => {}
             // Ctrl-C stops them all, not just the one running.
-            Ok(status) if status.signal() == Some(libc::SIGINT) => {
+            Ok(status) if interrupted(status) => {
                 wait_for_key();
                 return Err(format!("Stopped {name}"));
             }
+            Ok(status) if status.success() => {}
             Ok(status) => failed = Some(actions::ended(status)),
             Err(err) => {
                 failed = Some(fsops::describe(&err));
@@ -238,11 +241,26 @@ fn wait_for_key() {
     }
 }
 
+/// Whether Ctrl-C ended the script.
+fn interrupted(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGINT)
+    }
+    #[cfg(windows)]
+    {
+        crate::win::ctrl_c_came()
+            || status.code() == Some(windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT)
+    }
+}
+
 /// While a script has the terminal, Ctrl-C stops it and must not end lsd,
 /// which gets it too. A handler that does nothing, rather than ignoring the
 /// signal, as the script would inherit being deaf to it.
+#[cfg(unix)]
 struct CtrlC(libc::sighandler_t);
 
+#[cfg(unix)]
 impl CtrlC {
     fn for_the_script() -> CtrlC {
         extern "C" fn nothing(_: libc::c_int) {}
@@ -252,6 +270,7 @@ impl CtrlC {
     }
 }
 
+#[cfg(unix)]
 impl Drop for CtrlC {
     fn drop(&mut self) {
         // SAFETY: puts back the handler that was there before.
@@ -261,10 +280,27 @@ impl Drop for CtrlC {
     }
 }
 
+#[cfg(windows)]
+struct CtrlC;
+
+#[cfg(windows)]
+impl CtrlC {
+    fn for_the_script() -> CtrlC {
+        crate::win::survive_ctrl_c(true);
+        CtrlC
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CtrlC {
+    fn drop(&mut self) {
+        crate::win::survive_ctrl_c(false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
@@ -298,6 +334,7 @@ mod tests {
                 modified: None,
                 created: None,
                 mode: 0o644,
+                hidden_attr: false,
             })
             .collect();
         let listing = Listing {
@@ -313,7 +350,11 @@ mod tests {
     fn script(dir: &Path, file: &str, text: &str) {
         let path = dir.join(file);
         fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     fn press(app: &mut App, code: KeyCode) {
@@ -342,13 +383,24 @@ mod tests {
         for name in ["a.txt", "b.txt", "photo.jpg"] {
             fs::write(dir.join(name), name).unwrap();
         }
-        script(
-            &actions,
-            "shout.sh",
-            "#!/bin/sh\n# files: *.txt\n# run: background\n\
-             for f in \"$@\"; do tr a-z A-Z < \"$f\" > \"$f.loud\"; done\n",
-        );
-        script(&actions, "zip-it", "#!/bin/sh\n# takes: folders\n");
+        if cfg!(windows) {
+            script(
+                &actions,
+                "shout.ps1",
+                "# files: *.txt\n# run: background\n\
+                 foreach ($f in $args) { (Get-Content -Raw $f).ToUpper() | \
+                 Set-Content -NoNewline \"$f.loud\" }\n",
+            );
+            script(&actions, "zip-it.cmd", ":: takes: folders\r\n");
+        } else {
+            script(
+                &actions,
+                "shout.sh",
+                "#!/bin/sh\n# files: *.txt\n# run: background\n\
+                 for f in \"$@\"; do tr a-z A-Z < \"$f\" > \"$f.loud\"; done\n",
+            );
+            script(&actions, "zip-it", "#!/bin/sh\n# takes: folders\n");
+        }
         let (mut app, rx) = app(&dir, &actions);
 
         // `!` on two text files offers only what takes them.
@@ -358,7 +410,8 @@ mod tests {
         assert_eq!(offered(&app), ["Shout"]);
 
         press(&mut app, KeyCode::Enter);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // PowerShell can take many seconds to start on a busy machine.
+        let deadline = Instant::now() + Duration::from_secs(60);
         let done = loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left).expect("the action never finished") {

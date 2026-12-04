@@ -2,15 +2,20 @@
 //! sizes for a whole batch of entries in one syscall, instead of one
 //! `readdir` plus one `lstat` per entry. Linux has no such call, so it reads
 //! names with `readdir` and sizes with `fstatat` relative to the open folder.
+//! Windows lists names, types and sizes together already, which std reads.
 
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use std::ffi::c_void;
-use std::ffi::{CString, OsStr};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,11 +54,14 @@ thread_local! {
 
 /// Directories held open at once by [`Dir::open_child`]. Each costs a file
 /// descriptor, so past the budget children are opened by path later.
+#[cfg(unix)]
 static OPEN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(unix)]
 static BUDGET: AtomicUsize = AtomicUsize::new(0);
 
 /// Raises the open-file limit (256 by default for apps run from a terminal)
 /// and sizes the budget of held-open directories to half of it.
+#[cfg(unix)]
 pub fn raise_fd_limit() {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -69,15 +77,18 @@ pub fn raise_fd_limit() {
     BUDGET.store(limit.rlim_cur as usize / 2, Relaxed);
 }
 
+#[cfg(unix)]
 const OPEN_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
 /// An open directory.
+#[cfg(unix)]
 pub struct Dir {
     fd: libc::c_int,
     counted: bool,
 }
 
+#[cfg(unix)]
 impl Drop for Dir {
     fn drop(&mut self) {
         unsafe { libc::close(self.fd) };
@@ -97,6 +108,7 @@ fn u64_at(buf: &[u8], at: usize) -> u64 {
     u64::from_ne_bytes(buf[at..at + 8].try_into().unwrap())
 }
 
+#[cfg(unix)]
 impl Dir {
     /// Opens by full path. Does not follow a symlinked `path`.
     pub fn open(path: &Path) -> io::Result<Dir> {
@@ -248,6 +260,58 @@ impl Dir {
             });
         }
         unsafe { libc::closedir(dir) };
+        Ok(())
+    }
+}
+
+/// Windows has no limit to raise.
+#[cfg(windows)]
+pub fn raise_fd_limit() {}
+
+/// A directory, by its path: Windows lists one by name.
+#[cfg(windows)]
+pub struct Dir(std::path::PathBuf);
+
+#[cfg(windows)]
+impl Dir {
+    /// Does not follow a symlinked or junction `path`.
+    pub fn open(path: &Path) -> io::Result<Dir> {
+        if std::fs::symlink_metadata(path)?.is_dir() {
+            Ok(Dir(path.to_path_buf()))
+        } else {
+            Err(io::Error::from(io::ErrorKind::NotADirectory))
+        }
+    }
+
+    pub fn open_child(&self, name: &OsStr) -> Option<Dir> {
+        Dir::open(&self.0.join(name)).ok()
+    }
+
+    /// Calls `f` for every entry. Links and junctions are symlinks here, so
+    /// a walk never follows one onto another disk.
+    pub fn read(&self, mut f: impl FnMut(Entry)) -> io::Result<()> {
+        for entry in std::fs::read_dir(&self.0)? {
+            let Ok(entry) = entry else { continue };
+            // From the listing itself, without opening the file.
+            let Ok(md) = entry.metadata() else { continue };
+            let kind = if md.file_type().is_symlink() {
+                Kind::Symlink
+            } else if md.is_dir() {
+                Kind::Dir
+            } else if md.is_file() {
+                Kind::File
+            } else {
+                Kind::Other
+            };
+            let name = entry.file_name();
+            f(Entry {
+                name: &name,
+                kind,
+                dev: 0,
+                links: 1,
+                size: if kind == Kind::Dir { 0 } else { md.len() },
+            });
+        }
         Ok(())
     }
 }

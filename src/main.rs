@@ -24,13 +24,17 @@ mod rename;
 mod setup;
 mod sftp;
 mod shell;
+mod sixel;
 mod state;
+mod sys;
 mod tags;
 mod term;
 mod thumb;
 mod tui;
 mod usage;
 mod view;
+#[cfg(windows)]
+mod win;
 mod zoxide;
 
 use std::fs::{File, OpenOptions};
@@ -194,6 +198,8 @@ impl Cli {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    win::enable_vt();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == thumb::web::HELPER) {
         return thumb::web::helper(&args[1..]);
@@ -229,6 +235,10 @@ fn main() -> ExitCode {
         eprintln!("{}", term::TMUX_HINT);
     }
 
+    if cli.df && !df::AVAILABLE {
+        eprintln!("lsd: {}", df::UNAVAILABLE);
+        return ExitCode::FAILURE;
+    }
     if cli.df && !term.tty {
         eprintln!("lsd: --df needs a terminal");
         return ExitCode::FAILURE;

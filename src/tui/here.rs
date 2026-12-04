@@ -1,9 +1,10 @@
-//! Tells others which folder the browser shows: the terminal, with OSC 7, so
-//! new tabs and splits open there, and zoxide, so `z` learns the folders
+//! Tells others which folder the browser shows: the terminal, with OSC 7 (or
+//! OSC 9;9 in Windows Terminal), so new tabs and splits open there, and zoxide, so `z` learns the folders
 //! visited in lsd. Only folders on this machine count: not one inside an
 //! archive opened in place, nor one on another machine.
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ pub fn is_local_folder(app: &App, path: &Path) -> bool {
 /// frame. zoxide hears later, from `tick`, if the browser stays.
 pub fn arrived(app: &mut App) {
     if is_local_folder(app, &app.cwd) {
-        let seq = osc7(hostname(), &app.cwd);
+        let seq = folder_seq(&app.cwd);
         app.osc.extend_from_slice(&seq);
     }
 }
@@ -33,8 +34,20 @@ pub fn arrived(app: &mut App) {
 /// that is still the one it started in.
 pub fn back_to_shell() -> Vec<u8> {
     std::env::current_dir()
-        .map(|dir| osc7(hostname(), &dir))
+        .map(|dir| folder_seq(&dir))
         .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn folder_seq(path: &Path) -> Vec<u8> {
+    osc7(hostname(), path)
+}
+
+/// Windows Terminal's own, `ESC ] 9 ; 9 ; "C:\path" ESC \`, with the path
+/// as it is.
+#[cfg(windows)]
+fn folder_seq(path: &Path) -> Vec<u8> {
+    format!("\x1b]9;9;\"{}\"\x1b\\", path.display()).into_bytes()
 }
 
 /// `ESC ] 7 ; file://host/path ESC \`. The path is percent-encoded byte by
@@ -44,6 +57,7 @@ pub fn back_to_shell() -> Vec<u8> {
 /// tmux keeps it as the pane's `pane_path`, and recent tmux passes the
 /// active pane's folder on to the terminal itself. Passed through, every
 /// pane would fight over the one folder of the terminal's tab.
+#[cfg(unix)]
 fn osc7(host: &str, path: &Path) -> Vec<u8> {
     let mut out = format!("\x1b]7;file://{host}").into_bytes();
     for &b in path.as_os_str().as_encoded_bytes() {
@@ -59,6 +73,7 @@ fn osc7(host: &str, path: &Path) -> Vec<u8> {
 
 /// This machine's name. Terminals compare it with their own to tell a
 /// folder here from one on another machine.
+#[cfg(unix)]
 fn hostname() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
@@ -136,10 +151,12 @@ mod tests {
     use super::*;
     use crate::entry::Sort;
 
+    #[cfg(unix)]
     fn seq(path: &str) -> String {
         String::from_utf8(osc7("mac", Path::new(path))).unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn osc7_percent_encodes_the_path() {
         assert_eq!(seq("/Users/me/src"), "\x1b]7;file://mac/Users/me/src\x1b\\");

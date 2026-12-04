@@ -504,6 +504,7 @@ mod tests {
             modified: None,
             created: None,
             mode: 0o644,
+            hidden_attr: false,
         }
     }
 

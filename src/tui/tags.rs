@@ -162,8 +162,7 @@ impl Store {
     fn set(&mut self, path: &Path, tags: Vec<Tag>) -> io::Result<()> {
         let names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
         if let Err(err) = tags::write(path, &tags) {
-            let unsupported = matches!(err.raw_os_error(),
-                Some(n) if n == libc::ENOTSUP || n == libc::EOPNOTSUPP);
+            let unsupported = tags::unsupported(&err);
             let index = self.index.as_ref().filter(|_| unsupported).ok_or(err)?;
             index.set(path, &names).map_err(io::Error::other)?;
         } else if let Some(index) = &self.index {
@@ -576,6 +575,7 @@ mod tests {
                     modified: None,
                     created: None,
                     mode: 0o644,
+                    hidden_attr: false,
                 }
             })
             .collect();

@@ -51,18 +51,10 @@ pub fn record(item: &Item, freed: u64, open: Option<&str>) {
 
 /// Local time like "2026-11-17 14:02".
 fn now() -> String {
-    // SAFETY: localtime_r and strftime write only into the buffers given.
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        let mut buf = [0u8; 32];
-        let n = libc::strftime(
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-            c"%Y-%m-%d %H:%M".as_ptr(),
-            &tm,
-        );
-        String::from_utf8_lossy(&buf[..n]).into_owned()
-    }
+    crate::fmt::Local::at(std::time::SystemTime::now()).map_or_else(String::new, |t| {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        )
+    })
 }

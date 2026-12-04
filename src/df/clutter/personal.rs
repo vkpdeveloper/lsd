@@ -444,7 +444,9 @@ fn plist_value(plist: &Path, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-#[cfg(test)]
+// Storage is only on macOS and Linux (see `df::AVAILABLE`), so its rules
+// are only tested there.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::SystemTime;

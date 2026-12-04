@@ -498,7 +498,7 @@ fn own_icon(src: &Path, name: &str, ext: &str) -> bool {
     ext == "app"
         || SPECIAL_FOLDERS.contains(&name)
         || src.parent().is_none_or(|p| p == Path::new("/Volumes"))
-        || std::env::var_os("HOME").is_some_and(|home| src == Path::new(&home))
+        || crate::places::home_dir().is_some_and(|home| src == home)
         || src.join("Icon\r").exists()
 }
 
@@ -707,8 +707,17 @@ pub fn png_size(path: &Path) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-/// `~/Library/Caches/lsd` on macOS, `$XDG_CACHE_HOME/lsd` or `~/.cache/lsd` elsewhere.
+/// `~/Library/Caches/lsd` on macOS, `$XDG_CACHE_HOME/lsd` or `~/.cache/lsd`
+/// elsewhere, and `%LOCALAPPDATA%\lsd\cache` on Windows, where lsd's state
+/// is in `%LOCALAPPDATA%\lsd`, so the cache can go without it.
 pub fn cache_dir() -> PathBuf {
+    if cfg!(windows) {
+        let base = crate::sys::base_dir(crate::sys::Base::Cache);
+        return base
+            .unwrap_or_else(std::env::temp_dir)
+            .join("lsd")
+            .join("cache");
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -737,6 +746,7 @@ mod tests {
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             created: None,
             mode: 0o644,
+            hidden_attr: false,
         }
     }
 
@@ -816,8 +826,14 @@ mod tests {
         ] {
             assert_ne!(other, k);
         }
-        // Stable across runs and toolchains: this name is on disk in users' caches.
-        assert_eq!(k.file_name().unwrap(), "f6205b4c3dcfdcc3.png");
+        // Stable across runs and toolchains: this name is on disk in users'
+        // caches. Windows joins the path with a backslash, so its differs.
+        let name = if cfg!(windows) {
+            "f1346df8650a685d.png"
+        } else {
+            "f6205b4c3dcfdcc3.png"
+        };
+        assert_eq!(k.file_name().unwrap(), name);
     }
 
     #[cfg(target_os = "macos")]

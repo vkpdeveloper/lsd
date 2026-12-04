@@ -63,7 +63,7 @@ fn host(servers: &[Place], machine: usize) -> Option<&str> {
 }
 
 fn local_home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+    crate::places::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// `T`: opens the picker where the last items went, or at home.

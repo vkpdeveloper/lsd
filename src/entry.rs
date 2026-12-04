@@ -17,6 +17,9 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
     pub mode: u32,
+    /// Windows' hidden attribute. A name starting with a dot hides an item
+    /// everywhere.
+    pub hidden_attr: bool,
 }
 
 impl Entry {
@@ -50,11 +53,12 @@ impl Entry {
             modified: meta.modified().ok(),
             created: meta.created().ok(),
             mode: if broken { 0 } else { mode_of(meta) },
+            hidden_attr: hidden_attr(lmeta),
         }
     }
 
     pub fn is_hidden(&self) -> bool {
-        self.name.starts_with('.')
+        self.name.starts_with('.') || self.hidden_attr
     }
 
     /// Lowercased extension without the dot, or "" when there is none.
@@ -85,17 +89,46 @@ fn mode_of(_: &Metadata) -> u32 {
     0
 }
 
+#[cfg(windows)]
+fn hidden_attr(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    meta.file_attributes() & HIDDEN != 0
+}
+
+#[cfg(not(windows))]
+fn hidden_attr(_: &Metadata) -> bool {
+    false
+}
+
 /// Reads a directory. Entries that vanish between readdir and stat are skipped.
+/// In the Recycle Bin, items show by the names they had.
 pub fn read_dir(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
+    let trash = crate::fsops::is_recycle_bin(dir);
     for item in fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
-        let name = item.file_name().to_string_lossy().into_owned();
+        let mut name = item.file_name().to_string_lossy().into_owned();
         if !show_hidden && name.starts_with('.') {
             continue;
         }
+        if trash {
+            if !crate::fsops::listed_in_trash(&item.file_name()) {
+                continue;
+            }
+            if let Some(original) = crate::fsops::origin(&item.path())
+                .as_deref()
+                .and_then(Path::file_name)
+            {
+                name = original.to_string_lossy().into_owned();
+            }
+        }
         let Ok(lmeta) = item.metadata() else { continue };
-        entries.push(Entry::from_metadata(name, item.path(), &lmeta));
+        let entry = Entry::from_metadata(name, item.path(), &lmeta);
+        // Checked again: in the Recycle Bin the name is only known now.
+        if show_hidden || !entry.is_hidden() {
+            entries.push(entry);
+        }
     }
     Ok(entries)
 }
@@ -185,6 +218,7 @@ fn split_number(s: &str) -> (&str, &str) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn broken_link_is_not_executable() {
         let tmp = crate::fsops::tests::TempDir::new();

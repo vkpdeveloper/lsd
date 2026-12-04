@@ -1,6 +1,7 @@
 //! Files lsd keeps between runs, in `$XDG_STATE_HOME/lsd`, else
-//! `~/.local/state/lsd`: the recent folders, the undo journal and, on macOS,
-//! where the items lsd moved to the Trash came from.
+//! `~/.local/state/lsd` (`%LOCALAPPDATA%\lsd` on Windows): the recent
+//! folders, the undo journal and, on macOS, where the items lsd moved to the
+//! Trash came from.
 //!
 //! Several lsd windows can share a file. A change takes `lock`, reads the
 //! file again, and `write`s the new version to a temporary file renamed into
@@ -12,15 +13,12 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
+use crate::sys::{self, Base};
+
 pub fn dir() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| crate::places::home_dir().map(|home| home.join(".local/state")))?;
-    Some(state.join("lsd"))
+    Some(sys::base_dir(Base::State)?.join("lsd"))
 }
 
 /// Waits for `file` to be free, and keeps it until the returned handle is
@@ -29,18 +27,17 @@ pub fn lock(file: &Path) -> io::Result<File> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
+    // Write access, as Windows only locks a file opened for reading or writing.
     let lock = File::options()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(false)
         .open(with_suffix(file, ".lock"))?;
     loop {
-        // SAFETY: flock takes any open descriptor; the lock goes with it.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(lock);
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
+        match lock.lock() {
+            Ok(()) => return Ok(lock),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
         }
     }
 }

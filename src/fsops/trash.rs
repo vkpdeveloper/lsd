@@ -73,9 +73,25 @@ fn ns_trash(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Moves `path` to the Trash and returns where it ended up.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
     freedesktop::trash(path, &freedesktop::data_home()?)
+}
+
+/// Moves `path` to the Recycle Bin of its drive and returns where it ended up.
+#[cfg(windows)]
+pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
+    let original = super::locate(path)?.0;
+    let no_bin = || io::Error::new(io::ErrorKind::Unsupported, "This drive has no Recycle Bin.");
+    let root = crate::win::volume_root(&original).ok_or_else(no_bin)?;
+    if !root.join("$Recycle.Bin").is_dir() {
+        return Err(no_bin());
+    }
+    let bin = super::recycle_bin(&root).ok_or_else(no_bin)?;
+    if !bin.is_dir() {
+        crate::win::create_private_dir(&bin)?;
+    }
+    recycle::trash(&original, &bin)
 }
 
 /// After `trashed` was moved back out of the Trash. lsd's own record of it
@@ -84,9 +100,16 @@ pub fn trash_item(path: &Path) -> io::Result<PathBuf> {
 pub fn forget(_trashed: &Path) {}
 
 /// After `trashed` was moved back out of the Trash: drops its .trashinfo file.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn forget(trashed: &Path) {
     freedesktop::forget(trashed);
+}
+
+/// After `trashed` was moved back out of the Recycle Bin, or deleted from
+/// it: drops its record, so Explorer no longer lists it.
+#[cfg(windows)]
+pub fn forget(trashed: &Path) {
+    recycle::forget(trashed);
 }
 
 /// Where an item in the Trash came from: lsd's own record if lsd trashed
@@ -99,9 +122,15 @@ pub fn origin(trashed: &Path) -> Option<PathBuf> {
 }
 
 /// Where an item in the Trash came from, from its .trashinfo file.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn origin(trashed: &Path) -> Option<PathBuf> {
     freedesktop::origin(trashed)
+}
+
+/// Where an item in the Recycle Bin came from, from its record.
+#[cfg(windows)]
+pub fn origin(trashed: &Path) -> Option<PathBuf> {
+    recycle::origin(trashed)
 }
 
 /// Where Finder would put an item back, from the `.DS_Store` in its
@@ -163,7 +192,7 @@ mod tests {
 /// device and inode, so an entry never applies to another item that took
 /// the same name in the Trash later. Entries go once their item has left
 /// the Trash.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(all(unix, any(target_os = "macos", test)))]
 mod record {
     use std::ffi::OsStr;
     use std::io;
@@ -290,7 +319,7 @@ mod record {
 /// <https://specifications.freedesktop.org/trash-spec/1.0/>
 ///
 /// Built on macOS too when testing, so the format is checked everywhere.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
 mod freedesktop {
     use std::ffi::OsString;
     use std::fs::{self, DirBuilder, File};
@@ -600,6 +629,235 @@ mod freedesktop {
                 percent_encode(name.as_bytes()),
                 "/x/caf%C3%A9%20%231%25.txt"
             );
+        }
+    }
+}
+
+/// The Recycle Bin as Explorer keeps it. Each drive has a `$Recycle.Bin`
+/// folder with one folder per user, named by the user's security id. An
+/// item there is renamed `$R` with six random letters and digits and its
+/// extension, and beside it `$I` with the same is its record: its size, when
+/// it was deleted and the full path it had, which is what Explorer shows
+/// and restores from.
+///
+/// The record's format is built on every system when testing, so it is
+/// checked everywhere.
+#[cfg(any(windows, test))]
+mod recycle {
+    /// The record Windows 10 and later write: version 2, the size, the
+    /// FILETIME it was deleted, the path's length in UTF-16 units with its
+    /// NUL, then the path and the NUL.
+    pub fn record(size: u64, deleted: u64, path: &[u16]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(28 + 2 * (path.len() + 1));
+        out.extend_from_slice(&2u64.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&deleted.to_le_bytes());
+        out.extend_from_slice(&(path.len() as u32 + 1).to_le_bytes());
+        for unit in path.iter().chain(&[0]) {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
+    /// The path in a record. Version 1 (Windows Vista to 8.1) keeps it in
+    /// 260 units at offset 24, version 2 after its length at offset 24.
+    pub fn path(record: &[u8]) -> Option<Vec<u16>> {
+        let version = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
+        let units = match version {
+            1 => record.get(24..24 + 520)?,
+            2 => {
+                let len = u32::from_le_bytes(record.get(24..28)?.try_into().ok()?) as usize;
+                record.get(28..28 + 2 * len)?
+            }
+            _ => return None,
+        };
+        let path: Vec<u16> = units
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        (!path.is_empty()).then_some(path)
+    }
+
+    #[cfg(windows)]
+    pub use windows::*;
+
+    #[cfg(windows)]
+    mod windows {
+        use std::fs::{self, File};
+        use std::io::{self, Write};
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::path::{Path, PathBuf};
+        use std::time::{Instant, SystemTime};
+
+        use crate::fsops::{Watch, measure, rename_noreplace, split_name};
+
+        /// Moves `original`, a full path, into `bin`, the user's folder in
+        /// its drive's Recycle Bin, writing its record first.
+        pub fn trash(original: &Path, bin: &Path) -> io::Result<PathBuf> {
+            let meta = fs::symlink_metadata(original)?;
+            let name = original.file_name().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "This item can't be trashed.")
+            })?;
+            let (_, ext) = split_name(name, false);
+            // A folder's size takes a walk, so it is only counted for a
+            // moment. Explorer shows it; nothing depends on it.
+            let size = if meta.is_dir() {
+                let until = Instant::now() + std::time::Duration::from_millis(500);
+                measure(&[original.to_path_buf()], until, &mut Watch::quiet())
+                    .map_or(0, |size| size.bytes)
+            } else {
+                meta.len()
+            };
+            let ticks = crate::win::filetime(SystemTime::now()).map_or(0, |ft| {
+                u64::from(ft.dwHighDateTime) << 32 | u64::from(ft.dwLowDateTime)
+            });
+            let units: Vec<u16> = original.as_os_str().encode_wide().collect();
+            let entry = super::record(size, ticks, &units);
+            let ext = String::from_utf8_lossy(ext);
+            for _ in 0..100 {
+                let id = random_id().ok_or_else(|| io::Error::other("No random numbers."))?;
+                let (info, dest) = (
+                    bin.join(format!("$I{id}{ext}")),
+                    bin.join(format!("$R{id}{ext}")),
+                );
+                // Created exclusively, which reserves the name.
+                let mut file = match File::options().write(true).create_new(true).open(&info) {
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                    file => file?,
+                };
+                return file
+                    .write_all(&entry)
+                    .and_then(|()| rename_noreplace(original, &dest))
+                    .map(|()| dest)
+                    .inspect_err(|_| {
+                        drop(file);
+                        let _ = fs::remove_file(&info);
+                    });
+            }
+            Err(io::Error::from(io::ErrorKind::AlreadyExists))
+        }
+
+        /// Six random letters and digits, as Explorer's names have.
+        fn random_id() -> Option<String> {
+            const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            let mut bytes = [0u8; 6];
+            crate::win::random(&mut bytes).then(|| {
+                bytes
+                    .iter()
+                    .map(|&b| char::from(CHARS[usize::from(b) % CHARS.len()]))
+                    .collect()
+            })
+        }
+
+        /// The record beside an item in a Recycle Bin.
+        fn record_file(trashed: &Path) -> Option<PathBuf> {
+            let name = trashed.file_name()?.to_str()?;
+            let rest = name.strip_prefix("$R")?;
+            crate::fsops::is_recycle_bin(trashed.parent()?)
+                .then(|| trashed.with_file_name(format!("$I{rest}")))
+        }
+
+        pub fn forget(trashed: &Path) {
+            if let Some(info) = record_file(trashed) {
+                let _ = fs::remove_file(info);
+            }
+        }
+
+        pub fn origin(trashed: &Path) -> Option<PathBuf> {
+            let units = super::path(&fs::read(record_file(trashed)?).ok()?)?;
+            Some(PathBuf::from(std::ffi::OsString::from_wide(&units)))
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use crate::fsops::tests::TempDir;
+
+            /// A user's folder in a Recycle Bin, made in `dir`.
+            pub fn fake_bin(dir: &Path) -> PathBuf {
+                let bin = dir.join("$Recycle.Bin").join("S-1-5-21-1-2-3-1001");
+                fs::create_dir_all(&bin).unwrap();
+                bin
+            }
+
+            #[test]
+            fn trashes_with_a_record_and_puts_back() {
+                let tmp = TempDir::new();
+                let bin = fake_bin(tmp.path());
+                let docs = dunce::canonicalize(tmp.path()).unwrap().join("docs");
+                fs::create_dir(&docs).unwrap();
+                let file = docs.join("Q3 report.pdf");
+                fs::write(&file, "pdf").unwrap();
+                fs::create_dir(docs.join("album")).unwrap();
+                fs::write(docs.join("album/1.jpg"), vec![1; 100]).unwrap();
+
+                let trashed = trash(&file, &bin).unwrap();
+                let name = trashed.file_name().unwrap().to_str().unwrap();
+                assert!(name.starts_with("$R") && name.ends_with(".pdf"), "{name}");
+                assert_eq!(name.len(), "$R123456.pdf".len());
+                assert!(!file.exists());
+                assert_eq!(fs::read_to_string(&trashed).unwrap(), "pdf");
+                assert_eq!(origin(&trashed), Some(file.clone()));
+                let record = fs::read(bin.join(name.replacen("$R", "$I", 1))).unwrap();
+                assert_eq!(&record[8..16], &3u64.to_le_bytes());
+
+                let folder = trash(&docs.join("album"), &bin).unwrap();
+                assert!(folder.join("1.jpg").exists());
+                assert_eq!(origin(&folder), Some(docs.join("album")));
+
+                crate::fsops::put_back(&trashed, &origin(&trashed).unwrap()).unwrap();
+                assert_eq!(fs::read_to_string(&file).unwrap(), "pdf");
+                assert_eq!(origin(&trashed), None);
+                let mut left: Vec<_> = fs::read_dir(&bin)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                left.sort();
+                assert_eq!(left.len(), 2);
+                assert!(left.iter().all(|n| n.len() == "$R123456".len()));
+            }
+
+            #[test]
+            fn lists_items_by_the_names_they_had() {
+                let tmp = TempDir::new();
+                let bin = fake_bin(tmp.path());
+                let file = dunce::canonicalize(tmp.path()).unwrap().join("notes.txt");
+                fs::write(&file, "notes").unwrap();
+                trash(&file, &bin).unwrap();
+                fs::write(bin.join("desktop.ini"), "").unwrap();
+
+                let entries = crate::entry::read_dir(&bin, true).unwrap();
+                let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, ["notes.txt"]);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reads_both_record_versions() {
+            let path: Vec<u16> = r"C:\Users\ana\Desktop\café.txt".encode_utf16().collect();
+            let v2 = record(42, 133_000_000_000_000_000, &path);
+            assert_eq!(v2.len(), 28 + 2 * (path.len() + 1));
+            assert_eq!(&v2[..8], &2u64.to_le_bytes());
+            assert_eq!(&v2[8..16], &42u64.to_le_bytes());
+            assert_eq!(super::path(&v2), Some(path.clone()));
+
+            let mut v1 = vec![0; 544];
+            v1[0] = 1;
+            for (i, unit) in path.iter().enumerate() {
+                v1[24 + 2 * i..26 + 2 * i].copy_from_slice(&unit.to_le_bytes());
+            }
+            assert_eq!(super::path(&v1), Some(path));
+
+            assert_eq!(super::path(&v2[..30]), None);
+            assert_eq!(super::path(&[3; 40]), None);
         }
     }
 }

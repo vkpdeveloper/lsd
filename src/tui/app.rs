@@ -414,13 +414,11 @@ impl App {
         };
         let favorites: Vec<Place> = places::favorites().into_iter().map(canon).collect();
         let mut locations: Vec<Place> = places::locations().into_iter().map(canon).collect();
-        if crate::df::AVAILABLE {
-            locations.push(Place {
-                name: storage::NAME.into(),
-                path: PathBuf::new(),
-                kind: PlaceKind::Storage,
-            });
-        }
+        locations.push(Place {
+            name: storage::NAME.into(),
+            path: PathBuf::new(),
+            kind: PlaceKind::Storage,
+        });
         let recent = places::recent(|dir| {
             favorites
                 .iter()
@@ -750,9 +748,6 @@ impl App {
 
     /// Shows Storage in place of the folder.
     pub fn show_storage(&mut self) {
-        if !crate::df::AVAILABLE {
-            return self.fail(crate::df::UNAVAILABLE);
-        }
         if self.on_storage {
             return;
         }

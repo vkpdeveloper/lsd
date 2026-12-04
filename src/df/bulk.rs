@@ -309,7 +309,11 @@ impl Dir {
                 kind,
                 dev: 0,
                 links: 1,
-                size: if kind == Kind::Dir { 0 } else { md.len() },
+                size: if kind == Kind::Dir {
+                    0
+                } else {
+                    crate::sys::disk_bytes(&md)
+                },
             });
         }
         Ok(())

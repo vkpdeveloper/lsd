@@ -45,7 +45,11 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Android Emulator",
         items: &["Emulator snapshots and data"],
-        processes: &["qemu-system", "/emulator/emulator"],
+        processes: &[
+            "qemu-system",
+            "/emulator/emulator",
+            "\\emulator\\emulator.exe",
+        ],
     },
     OpenApp {
         name: "Gradle",
@@ -55,7 +59,12 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Cursor",
         items: &["Cursor caches"],
-        processes: &["Cursor.app/", "/usr/share/cursor/", ".mount_Cursor"],
+        processes: &[
+            "Cursor.app/",
+            "/usr/share/cursor/",
+            ".mount_Cursor",
+            "\\Cursor.exe",
+        ],
     },
     OpenApp {
         name: "VS Code Insiders",
@@ -63,17 +72,23 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
         processes: &[
             "Visual Studio Code - Insiders.app/",
             "/usr/share/code-insiders/",
+            "\\Code - Insiders.exe",
         ],
     },
     OpenApp {
         name: "VSCodium",
         items: &["VSCodium caches"],
-        processes: &["VSCodium.app/", "/usr/share/codium/", "/opt/vscodium"],
+        processes: &[
+            "VSCodium.app/",
+            "/usr/share/codium/",
+            "/opt/vscodium",
+            "\\VSCodium.exe",
+        ],
     },
     OpenApp {
         name: "Windsurf",
         items: &["Windsurf caches"],
-        processes: &["Windsurf.app/", "/usr/share/windsurf/"],
+        processes: &["Windsurf.app/", "/usr/share/windsurf/", "\\Windsurf.exe"],
     },
 ];
 
@@ -405,7 +420,14 @@ fn android(home: &Path, roots: &Roots) -> Vec<Found> {
     let sdk = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
         .into_iter()
         .filter_map(env_path)
-        .chain(["Library/Android/sdk", "Android/Sdk"].map(|p| home.join(p)))
+        .chain(
+            [
+                "Library/Android/sdk",
+                "Android/Sdk",
+                "AppData/Local/Android/Sdk",
+            ]
+            .map(|p| crate::df::join(home, p)),
+        )
         .find(|p| p.is_dir());
     if let Some(sdk) = sdk {
         let steps = old_packages(&sdk, &avds)
@@ -867,11 +889,7 @@ const EDITORS: &[(&str, &str, Option<&str>)] = &[
 ];
 
 fn editors(home: &Path, roots: &Roots) -> Vec<Found> {
-    let support = home.join(if cfg!(target_os = "macos") {
-        "Library/Application Support"
-    } else {
-        ".config"
-    });
+    let support = super::app_support(home);
     let mut found = Vec::new();
 
     let old = sized(
@@ -1138,8 +1156,7 @@ fn link_targets(dir: &Path, into: &mut HashSet<OsString>) {
     }
 }
 
-// Storage is only on macOS and Linux (see `df::AVAILABLE`), so its rules
-// are only tested there.
+// They make symlinks and age folders, which Windows does differently.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

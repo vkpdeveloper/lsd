@@ -313,6 +313,7 @@ const fn spec(
 const KEEP_INSIDE: &[(&str, &str)] = &[
     ("Library/Caches/pnpm", "dlx"),
     (".cache/pnpm", "dlx"),
+    ("AppData/Local/pnpm-cache", "dlx"),
     (".oh-my-zsh/cache", "completions"),
 ];
 
@@ -322,7 +323,7 @@ fn kept_inside(home: &Path, path: &str) -> Vec<PathBuf> {
         .iter()
         .filter(|(dir, _)| *dir == path)
         .flat_map(|&(dir, start)| {
-            fs::read_dir(home.join(dir))
+            fs::read_dir(df::join(home, dir))
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -335,7 +336,8 @@ fn kept_inside(home: &Path, path: &str) -> Vec<PathBuf> {
 const AGAIN: &str = "Downloaded again when needed.";
 const REBUILT: &str = "Rebuilt on the next build.";
 
-/// Folders whose contents can go, in no particular order.
+/// Folders whose contents can go, in no particular order. Paths for every
+/// system are listed together; the ones that aren't there are skipped.
 const CACHES: &[Spec] = &[
     spec(
         "Xcode build data",
@@ -390,6 +392,8 @@ const CACHES: &[Spec] = &[
             ".local/share/pnpm/store",
             "Library/Caches/pnpm",
             ".cache/pnpm",
+            "AppData/Local/pnpm/store",
+            "AppData/Local/pnpm-cache",
         ],
         Pick::Dev,
     ),
@@ -403,13 +407,25 @@ const CACHES: &[Spec] = &[
         "npm cache",
         AGAIN,
         // Not ~/.npm/_npx: running npx commands load their packages from it.
-        &[".npm/_cacache", ".npm/_logs", ".npm/_prebuilds"],
+        &[
+            ".npm/_cacache",
+            ".npm/_logs",
+            ".npm/_prebuilds",
+            "AppData/Local/npm-cache/_cacache",
+            "AppData/Local/npm-cache/_logs",
+            "AppData/Local/npm-cache/_prebuilds",
+        ],
         Pick::Dev,
     ),
     spec(
         "Yarn cache",
         AGAIN,
-        &["Library/Caches/Yarn", ".cache/yarn"],
+        &[
+            "Library/Caches/Yarn",
+            ".cache/yarn",
+            "AppData/Local/Yarn/Cache",
+            "AppData/Local/Yarn/Berry/cache",
+        ],
         Pick::Dev,
     ),
     spec(
@@ -421,6 +437,8 @@ const CACHES: &[Spec] = &[
             ".cache/go-build",
             "Library/Caches/golangci-lint",
             ".cache/golangci-lint",
+            "AppData/Local/go-build",
+            "AppData/Local/golangci-lint",
         ],
         Pick::Dev,
     ),
@@ -439,7 +457,11 @@ const CACHES: &[Spec] = &[
     spec(
         "pip cache",
         AGAIN,
-        &["Library/Caches/pip", ".cache/pip"],
+        &[
+            "Library/Caches/pip",
+            ".cache/pip",
+            "AppData/Local/pip/Cache",
+        ],
         Pick::Dev,
     ),
     spec(
@@ -458,7 +480,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Playwright browsers",
         "Reinstalled with playwright install.",
-        &["Library/Caches/ms-playwright", ".cache/ms-playwright"],
+        &[
+            "Library/Caches/ms-playwright",
+            ".cache/ms-playwright",
+            "AppData/Local/ms-playwright",
+        ],
         Pick::Off,
     ),
     spec(
@@ -486,7 +512,12 @@ const CACHES: &[Spec] = &[
     spec(
         "Firefox cache",
         AGAIN,
-        &["Library/Caches/Firefox", ".cache/mozilla"],
+        // On Windows a profile's caches have a folder of their own.
+        &[
+            "Library/Caches/Firefox",
+            ".cache/mozilla",
+            "AppData/Local/Mozilla/Firefox/Profiles",
+        ],
         Pick::On,
     ),
     spec(
@@ -504,7 +535,7 @@ const CACHES: &[Spec] = &[
     spec(
         "Deno cache",
         "Also holds what sites saved with Deno. Downloaded again when needed.",
-        &["Library/Caches/deno", ".cache/deno"],
+        &["Library/Caches/deno", ".cache/deno", "AppData/Local/deno"],
         Pick::Off,
     ),
     spec(
@@ -514,13 +545,19 @@ const CACHES: &[Spec] = &[
             "Library/Caches/composer",
             ".cache/composer",
             ".composer/cache",
+            "AppData/Local/Composer",
         ],
         Pick::Dev,
     ),
     spec(
         "Dart and Flutter packages",
         AGAIN,
-        &[".pub-cache/hosted", ".pub-cache/git"],
+        &[
+            ".pub-cache/hosted",
+            ".pub-cache/git",
+            "AppData/Local/Pub/Cache/hosted",
+            "AppData/Local/Pub/Cache/git",
+        ],
         Pick::Off,
     ),
     spec("Bazel cache", REBUILT, &[".cache/bazel"], Pick::Dev),
@@ -533,13 +570,20 @@ const CACHES: &[Spec] = &[
             "Library/Caches/ccache",
             ".cache/sccache",
             "Library/Caches/Mozilla.sccache",
+            "AppData/Local/ccache",
+            "AppData/Local/Mozilla/sccache",
         ],
         Pick::Dev,
     ),
     spec(
         "node-gyp headers",
         AGAIN,
-        &[".cache/node-gyp", "Library/Caches/node-gyp", ".node-gyp"],
+        &[
+            ".cache/node-gyp",
+            "Library/Caches/node-gyp",
+            ".node-gyp",
+            "AppData/Local/node-gyp/Cache",
+        ],
         Pick::Dev,
     ),
     spec(
@@ -549,6 +593,7 @@ const CACHES: &[Spec] = &[
             ".cache/Cypress",
             "Library/Caches/Cypress",
             ".cache/puppeteer",
+            "AppData/Local/Cypress/Cache",
         ],
         Pick::Off,
     ),
@@ -560,6 +605,8 @@ const CACHES: &[Spec] = &[
             "Library/Caches/electron",
             ".cache/electron-builder",
             "Library/Caches/electron-builder",
+            "AppData/Local/electron/Cache",
+            "AppData/Local/electron-builder/Cache",
         ],
         Pick::Dev,
     ),
@@ -578,6 +625,8 @@ const CACHES: &[Spec] = &[
             "Library/Application Support/Code/CachedExtensionVSIXs",
             ".config/Code/CachedData",
             ".config/Code/CachedExtensionVSIXs",
+            "AppData/Roaming/Code/CachedData",
+            "AppData/Roaming/Code/CachedExtensionVSIXs",
         ],
         Pick::Dev,
     ),
@@ -591,13 +640,21 @@ const CACHES: &[Spec] = &[
             "Library/Application Support/Zed/languages",
             "Library/Application Support/Zed/node",
             "Library/Application Support/Zed/copilot",
+            "AppData/Local/Zed/languages",
+            "AppData/Local/Zed/node",
+            "AppData/Local/Zed/copilot",
         ],
         Pick::Dev,
     ),
     spec(
         "Neovim plugins",
         "Plugins and tools lazy.nvim and Mason installed. Installed again when Neovim starts.",
-        &[".local/share/nvim/lazy", ".local/share/nvim/mason"],
+        &[
+            ".local/share/nvim/lazy",
+            ".local/share/nvim/mason",
+            "AppData/Local/nvim-data/lazy",
+            "AppData/Local/nvim-data/mason",
+        ],
         Pick::Off,
     ),
     spec(
@@ -614,32 +671,57 @@ const CACHES: &[Spec] = &[
             "Library/Caches/pypoetry/artifacts",
             ".cache/pypoetry/cache",
             ".cache/pypoetry/artifacts",
+            "AppData/Local/pypoetry/Cache/cache",
+            "AppData/Local/pypoetry/Cache/artifacts",
         ],
         Pick::Dev,
     ),
     spec(
         "TypeScript types",
         "Types your editor downloaded. Downloaded again when needed.",
-        &["Library/Caches/typescript", ".cache/typescript"],
+        &[
+            "Library/Caches/typescript",
+            ".cache/typescript",
+            "AppData/Local/Microsoft/TypeScript",
+        ],
         Pick::Dev,
     ),
     spec(
         "Zig cache",
         REBUILT,
-        &["Library/Caches/zig", ".cache/zig"],
+        &["Library/Caches/zig", ".cache/zig", "AppData/Local/zig"],
         Pick::Dev,
     ),
     spec(
         "Turborepo cache",
         REBUILT,
-        &["Library/Caches/turbo", ".cache/turbo"],
+        &[
+            "Library/Caches/turbo",
+            ".cache/turbo",
+            "AppData/Local/turbo",
+        ],
         Pick::Dev,
     ),
     spec("NuGet packages", AGAIN, &[".nuget/packages"], Pick::Off),
     spec(
+        "NuGet cache",
+        AGAIN,
+        &[
+            "AppData/Local/NuGet/v3-cache",
+            "AppData/Local/NuGet/http-cache",
+            "AppData/Local/NuGet/plugins-cache",
+        ],
+        Pick::Dev,
+    ),
+    spec(
         "Haskell packages",
         "Cabal and Stack downloads. Downloaded again when needed.",
-        &[".cabal/packages", ".stack/pantry"],
+        &[
+            ".cabal/packages",
+            ".stack/pantry",
+            "AppData/Roaming/cabal/packages",
+            "AppData/Roaming/stack/pantry",
+        ],
         Pick::Off,
     ),
     spec(
@@ -651,7 +733,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Scala and Coursier",
         AGAIN,
-        &["Library/Caches/Coursier", ".cache/coursier"],
+        &[
+            "Library/Caches/Coursier",
+            ".cache/coursier",
+            "AppData/Local/Coursier/Cache",
+        ],
         Pick::Dev,
     ),
     spec(
@@ -690,7 +776,11 @@ const CACHES: &[Spec] = &[
     spec(
         "vcpkg cache",
         REBUILT,
-        &[".cache/vcpkg/archives", "Library/Caches/vcpkg"],
+        &[
+            ".cache/vcpkg/archives",
+            "Library/Caches/vcpkg",
+            "AppData/Local/vcpkg/archives",
+        ],
         Pick::Dev,
     ),
     spec(
@@ -711,7 +801,11 @@ const CACHES: &[Spec] = &[
     spec(
         "Corepack downloads",
         AGAIN,
-        &[".cache/node/corepack", "Library/Caches/node/corepack"],
+        &[
+            ".cache/node/corepack",
+            "Library/Caches/node/corepack",
+            "AppData/Local/node/corepack",
+        ],
         Pick::Dev,
     ),
     spec(
@@ -776,6 +870,23 @@ const CACHES: &[Spec] = &[
         &[".lmstudio/models"],
         Pick::Off,
     ),
+    // What graphics drivers compiled for games and apps. Windows only:
+    // elsewhere they are in the cache folder with the rest.
+    spec(
+        "Shader caches",
+        "What your graphics driver compiled for games and apps. Rebuilt when needed, so a game may stutter at first.",
+        &[
+            "AppData/Local/D3DSCache",
+            "AppData/Local/NVIDIA/DXCache",
+            "AppData/Local/NVIDIA/GLCache",
+            "AppData/Local/AMD/DxCache",
+            "AppData/Local/AMD/DxcCache",
+            "AppData/Local/AMD/VkCache",
+            "AppData/Local/AMD/GLCache",
+            "AppData/Local/Intel/ShaderCache",
+        ],
+        Pick::On,
+    ),
     spec(
         "Trash",
         "Things you already deleted.",
@@ -788,8 +899,41 @@ const CACHES: &[Spec] = &[
     ),
 ];
 
+/// uv's cache on Windows. Elsewhere it is in ~/.cache.
+const UV_WINDOWS: &str = "AppData/Local/uv/cache";
+
+/// The folders in AppData that items here clear, for the scan to cover on
+/// Windows: tools' own caches count as Developer, the rest as Caches.
+pub(crate) fn appdata_roots() -> impl Iterator<Item = (&'static str, Category)> {
+    let specs = CACHES.iter().flat_map(|spec| {
+        let category = match spec.pick {
+            Pick::Dev => Category::Developer,
+            Pick::On | Pick::Off => Category::Caches,
+        };
+        spec.paths.iter().map(move |path| (*path, category))
+    });
+    specs
+        .chain([(UV_WINDOWS, Category::Developer)])
+        .filter(|(path, _)| path.starts_with("AppData/"))
+}
+
+/// Where apps keep their data: Application Support on macOS, ~/.config on
+/// Linux, AppData\Roaming on Windows.
+fn app_support(home: &Path) -> PathBuf {
+    df::join(
+        home,
+        if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else if cfg!(windows) {
+            "AppData/Roaming"
+        } else {
+            ".config"
+        },
+    )
+}
+
 /// An app whose cache breaks if cleared while it runs, and how to spot it
-/// in a process's command line. Modules with their own items list theirs
+/// in a process's command line. Windows ones are matched ignoring case. Modules with their own items list theirs
 /// in an `OPEN_APPS` of their own, chained in [`open_app`].
 struct OpenApp {
     name: &'static str,
@@ -815,7 +959,12 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Steam",
         items: &["Steam caches"],
-        processes: &["Steam.app/", "ubuntu12_32/steam", "steamwebhelper"],
+        processes: &[
+            "Steam.app/",
+            "ubuntu12_32/steam",
+            "steamwebhelper",
+            "\\steam.exe",
+        ],
     },
     OpenApp {
         name: "Messages",
@@ -825,7 +974,13 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Chrome",
         items: &["Chrome cache", "Chrome AI models"],
-        processes: &["Google Chrome.app/", "/opt/google/chrome/", "/chromium"],
+        processes: &[
+            "Google Chrome.app/",
+            "/opt/google/chrome/",
+            "/chromium",
+            "\\Google\\Chrome\\Application\\",
+            "\\Chromium\\Application\\",
+        ],
     },
     OpenApp {
         name: "Arc",
@@ -835,12 +990,12 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Brave",
         items: &["Brave cache"],
-        processes: &["Brave Browser.app/", "/brave"],
+        processes: &["Brave Browser.app/", "/brave", "\\brave.exe"],
     },
     OpenApp {
         name: "Firefox",
         items: &["Firefox cache"],
-        processes: &["Firefox.app/", "/firefox"],
+        processes: &["Firefox.app/", "/firefox", "\\firefox.exe"],
     },
     OpenApp {
         name: "Safari",
@@ -860,7 +1015,7 @@ const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Zed",
         items: &["Zed downloads"],
-        processes: &["Zed.app/", "zed-editor"],
+        processes: &["Zed.app/", "zed-editor", "\\zed.exe"],
     },
     OpenApp {
         name: "Neovim",
@@ -874,11 +1029,13 @@ const OPEN_APPS: &[OpenApp] = &[
             "Visual Studio Code.app/",
             "/usr/share/code/",
             "/opt/visual-studio-code/",
+            "\\Microsoft VS Code\\Code.exe",
         ],
     },
 ];
 
 impl OpenApp {
+    #[cfg(unix)]
     fn open(&self) -> bool {
         self.processes.iter().any(|p| {
             Command::new("/usr/bin/pgrep")
@@ -887,6 +1044,30 @@ impl OpenApp {
                 .is_ok_and(|o| o.status.success())
         })
     }
+
+    /// Looks through every process's program, ignoring case as Windows
+    /// does. When they can't be read, the app may be open.
+    #[cfg(windows)]
+    fn open(&self) -> bool {
+        let Some(running) = processes() else {
+            return true;
+        };
+        self.processes
+            .iter()
+            .any(|p| running.contains(&p.to_lowercase()))
+    }
+}
+
+/// Every process's program, lowercased, one per line. Each starts with `\`
+/// so a pattern like `\steam.exe` also matches a bare file name, all
+/// Windows shows of another user's program.
+#[cfg(windows)]
+fn processes() -> Option<String> {
+    let running = crate::win::processes()?;
+    let lines = running
+        .iter()
+        .map(|(_, path)| format!("\\{}\n", path.display()));
+    Some(lines.collect::<String>().to_lowercase())
 }
 
 /// Caches that break something when deleted: licenses, text recognition,
@@ -1056,7 +1237,7 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     let roots = df::roots(home);
 
     for spec in CACHES {
-        let paths: Vec<PathBuf> = spec.paths.iter().map(|p| home.join(p)).collect();
+        let paths: Vec<PathBuf> = spec.paths.iter().map(|p| df::join(home, p)).collect();
         let keep: Vec<PathBuf> = spec
             .paths
             .iter()
@@ -1094,7 +1275,14 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     // uv locks its cache while it works and says never to change it by hand,
     // so uv clears it, keeping what projects still use. Without uv nothing
     // can be using it.
-    let uv_cache = home.join(".cache/uv");
+    let uv_cache = df::join(
+        home,
+        if cfg!(windows) {
+            UV_WINDOWS
+        } else {
+            ".cache/uv"
+        },
+    );
     claimed.push(uv_cache.clone());
     let bytes = index.size(&uv_cache);
     found.push(Found {
@@ -1110,11 +1298,16 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
     });
 
     // Everything else in the user cache folder, minus what the specs above cover.
-    let caches = home.join(if cfg!(target_os = "macos") {
-        "Library/Caches"
-    } else {
-        ".cache"
-    });
+    // On Windows, only what tools keep in ~/.cache, as on Linux: the rest
+    // of AppData is apps' data, not caches.
+    let caches = df::join(
+        home,
+        if cfg!(target_os = "macos") {
+            "Library/Caches"
+        } else {
+            ".cache"
+        },
+    );
     // One folder each, so any can be left out when clearing.
     let rest: Vec<_> = index
         .subdirs(&caches)
@@ -1165,7 +1358,12 @@ pub fn detect(index: &Index, home: &Path) -> Vec<Item> {
         how: How::Old(vec![(windows, 30 * DAY, bytes)], Vec::new()),
     });
 
-    found.extend(darwin_caches());
+    if cfg!(windows) {
+        found.extend(windows_temp(home));
+        found.extend(recycle_bin(index));
+    } else {
+        found.extend(darwin_caches());
+    }
     found.extend(snapshots());
 
     let projects: Vec<PathBuf> = PROJECTS.iter().map(|p| home.join(p)).collect();
@@ -1523,6 +1721,40 @@ fn darwin_caches() -> Vec<Found> {
     found
 }
 
+/// What apps leave in the user's temp folder, unused for 3 days. Windows
+/// itself and installers fill it, and nothing ever empties it.
+fn windows_temp(home: &Path) -> Vec<Found> {
+    let temp = df::join(home, "AppData/Local/Temp");
+    let age = 3 * DAY;
+    let bytes = old_size(&temp, age, &[]);
+    vec![Found {
+        name: "Old temp files".into(),
+        detail: "Files apps and installers left in your temp folder, unused for 3 days.".into(),
+        category: Category::System,
+        pick: Pick::On,
+        bytes,
+        how: How::Old(vec![(temp, age, bytes)], Vec::new()),
+    }]
+}
+
+/// The Recycle Bin on the system drive: this user's own folder in it, all
+/// but the desktop.ini that names it in Explorer.
+fn recycle_bin(index: &Index) -> Vec<Found> {
+    let Some(bin) = crate::places::trash_dir() else {
+        return Vec::new();
+    };
+    let ini = bin.join("desktop.ini");
+    let bytes = index.size(&bin).saturating_sub(dir_size(&ini));
+    vec![Found {
+        name: crate::fsops::TRASH.into(),
+        detail: "Things you already deleted.".into(),
+        category: Category::Trash,
+        pick: Pick::On,
+        bytes,
+        how: How::Contents(vec![(bin, bytes)], vec![ini]),
+    }]
+}
+
 /// Time Machine's snapshots on this Mac. Only Time Machine's own: other
 /// backup apps manage theirs, and macOS update snapshots need an admin.
 fn snapshots() -> Vec<Found> {
@@ -1593,22 +1825,31 @@ fn app_logs(home: &Path) -> Vec<(PathBuf, Duration)> {
         "purple",
         "Textual",
     ];
+    let at = |rel: &str| df::join(home, rel);
     let mut found = if cfg!(target_os = "macos") {
         vec![
-            (home.join("Library/Logs"), 7 * DAY),
-            (
-                home.join("Library/Application Support/CrashReporter"),
-                30 * DAY,
-            ),
+            (at("Library/Logs"), 7 * DAY),
+            (at("Library/Application Support/CrashReporter"), 30 * DAY),
+        ]
+    } else if cfg!(windows) {
+        // Memory dumps of apps that crashed, and Windows' error reports.
+        vec![
+            (at("AppData/Local/CrashDumps"), 30 * DAY),
+            (at("AppData/Local/Microsoft/Windows/WER"), 30 * DAY),
         ]
     } else {
         Vec::new()
     };
     let homes: &[&str] = if cfg!(target_os = "macos") {
         &["Library/Application Support"]
+    } else if cfg!(windows) {
+        &["AppData/Roaming", "AppData/Local"]
     } else {
         &[".config", ".local/share", ".local/state"]
     };
+    // Not logs, and too many folders to look through: Windows' temp folder
+    // and every Store app's.
+    const SKIP: &[&str] = &["Trash", "Temp", "Packages"];
     let age = |name: &str| {
         if LOGS.contains(&name) {
             Some(7 * DAY)
@@ -1619,10 +1860,11 @@ fn app_logs(home: &Path) -> Vec<(PathBuf, Duration)> {
         }
     };
     for root in homes {
-        for app in apps::children(&home.join(root)) {
+        for app in apps::children(&at(root)) {
             let name = app.file_name().map(|n| n.to_string_lossy().into_owned());
-            if name.is_some_and(|n| CHATS.iter().any(|c| n.eq_ignore_ascii_case(c)) || n == "Trash")
-            {
+            if name.is_some_and(|n| {
+                CHATS.iter().any(|c| n.eq_ignore_ascii_case(c)) || SKIP.contains(&n.as_str())
+            }) {
                 continue;
             }
             for dir in apps::children(&app) {
@@ -1641,7 +1883,7 @@ fn app_logs(home: &Path) -> Vec<(PathBuf, Duration)> {
         }
     }
     // Ollama logs every request its server handles.
-    found.push((home.join(".ollama/logs"), 7 * DAY));
+    found.push((at(".ollama/logs"), 7 * DAY));
     found
 }
 
@@ -1831,6 +2073,21 @@ fn in_use(worktree: &Path) -> bool {
 }
 
 fn installers(downloads: &Path) -> Vec<(PathBuf, u64)> {
+    const EXTENSIONS: &[&str] = &[
+        ".dmg",
+        ".pkg",
+        ".iso",
+        ".xip",
+        ".ipsw",
+        ".deb",
+        ".rpm",
+        ".appimage",
+        ".msi",
+        ".msix",
+        ".msixbundle",
+        ".appx",
+        ".appxbundle",
+    ];
     let Ok(entries) = fs::read_dir(downloads) else {
         return Vec::new();
     };
@@ -1838,18 +2095,10 @@ fn installers(downloads: &Path) -> Vec<(PathBuf, u64)> {
         .flatten()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().to_lowercase();
-            [
-                ".dmg",
-                ".pkg",
-                ".iso",
-                ".xip",
-                ".ipsw",
-                ".deb",
-                ".rpm",
-                ".appimage",
-            ]
-            .iter()
-            .any(|ext| name.ends_with(ext))
+            // Other programs may be ones you run from Downloads.
+            let setup =
+                name.ends_with(".exe") && (name.contains("setup") || name.contains("install"));
+            setup || EXTENSIONS.iter().any(|ext| name.ends_with(ext))
         })
         .filter_map(|e| {
             let md = e.metadata().ok()?;
@@ -2004,6 +2253,17 @@ impl Guard {
         let md = fs::symlink_metadata(path).ok()?;
         self.owns(&md).then(|| crate::sys::device(&md))
     }
+
+    /// The disk of `dir`, if what is inside it may go: a folder `check`
+    /// allows, or one of the roots other than home, like the Recycle Bin.
+    /// Home itself is never emptied.
+    fn folder(&self, dir: &Path) -> Option<u64> {
+        if !self.roots[1..].iter().any(|root| root == dir) {
+            return self.check(dir);
+        }
+        let md = fs::symlink_metadata(dir).ok()?;
+        (md.is_dir() && self.owns(&md)).then(|| crate::sys::device(&md))
+    }
 }
 
 /// The temp (T) and cache (C) folders macOS gives each user under
@@ -2099,13 +2359,27 @@ fn emulator_running(avd: &Path) -> bool {
     let Ok(pid) = lock.trim_end_matches('\0').trim().parse::<u32>() else {
         return false;
     };
-    Command::new("ps")
+    let name = process_name(pid).to_lowercase();
+    name.contains("qemu") || name.contains("emulator")
+}
+
+/// The name of the program process `pid` runs, empty when there is none.
+#[cfg(unix)]
+fn process_name(pid: u32) -> String {
+    let out = Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output()
-        .is_ok_and(|o| {
-            let name = String::from_utf8_lossy(&o.stdout);
-            name.contains("qemu") || name.contains("emulator")
-        })
+        .output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The name of the program process `pid` runs, empty when there is none.
+#[cfg(windows)]
+fn process_name(pid: u32) -> String {
+    let running = crate::win::processes().unwrap_or_default();
+    let path = running.into_iter().find(|(id, _)| *id == pid);
+    path.and_then(|(_, path)| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
 }
 
 fn run(how: &How, clear: &Clear) {
@@ -2115,7 +2389,7 @@ fn run(how: &How, clear: &Clear) {
             for (dir, _) in dirs {
                 // Read only real folders inside home, never through a symlink.
                 if !clear.wanted(dir)
-                    || clear.guard.check(dir).is_none()
+                    || clear.guard.folder(dir).is_none()
                     || fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir())
                 {
                     continue;
@@ -2137,7 +2411,7 @@ fn run(how: &How, clear: &Clear) {
                 if !clear.wanted(dir) {
                     continue;
                 }
-                let Some(dev) = clear.guard.check(dir) else {
+                let Some(dev) = clear.guard.folder(dir) else {
                     continue;
                 };
                 if fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
@@ -2616,12 +2890,11 @@ impl Item {
     }
 }
 
-// Storage is only on macOS and Linux (see `df::AVAILABLE`), so its rules
-// are only tested there.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn long_output_does_not_stall_a_command() {
         // More than a pipe holds, which stalled the command until the limit.
@@ -2706,6 +2979,8 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    // The scan covers Program Files on Windows, which takes long on CI.
+    #[cfg(unix)]
     #[test]
     fn finds_project_caches_but_not_your_files() {
         let home = std::env::temp_dir().join(format!("bd-proj-{}", std::process::id()));
@@ -2786,6 +3061,8 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
 
+    // Windows opens a folder to age it only with a flag std doesn't set.
+    #[cfg(unix)]
     #[test]
     fn old_files_go_and_kept_ones_stay() {
         let home = std::env::temp_dir().join(format!("bd-old-{}", std::process::id()));
@@ -2888,11 +3165,7 @@ mod tests {
     #[test]
     fn finds_app_logs_but_not_chat_history() {
         let home = std::env::temp_dir().join(format!("bd-logs-{}", std::process::id()));
-        let support = if cfg!(target_os = "macos") {
-            "Library/Application Support"
-        } else {
-            ".config"
-        };
+        let support = app_support(&home);
         for dir in [
             "zed/logs",
             "MongoDB Compass/CrashReporter",
@@ -2900,15 +3173,11 @@ mod tests {
             "hexchat/logs",
             "notes/journal",
         ] {
-            fs::create_dir_all(home.join(support).join(dir)).unwrap();
+            fs::create_dir_all(support.join(dir)).unwrap();
         }
         let mut found: Vec<_> = app_logs(&home)
             .into_iter()
-            .filter_map(|(d, _)| {
-                d.strip_prefix(home.join(support))
-                    .ok()
-                    .map(Path::to_path_buf)
-            })
+            .filter_map(|(d, _)| d.strip_prefix(&support).ok().map(Path::to_path_buf))
             // macOS's own crash reports folder.
             .filter(|d| d != Path::new("CrashReporter"))
             .collect();
@@ -2923,6 +3192,96 @@ mod tests {
         .collect();
         assert_eq!(found, want);
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn roots_never_overlap() {
+        let home = std::env::temp_dir().join(format!("bd-roots-{}", std::process::id()));
+        let roots = df::roots(&home);
+        for (i, (a, _)) in roots.iter().enumerate() {
+            for (b, _) in &roots[i + 1..] {
+                assert!(!a.starts_with(b) && !b.starts_with(a), "{a:?} and {b:?}");
+            }
+        }
+        // On Windows each AppData folder an item clears is scanned, or it
+        // would always look empty.
+        if cfg!(windows) {
+            for (path, _) in appdata_roots() {
+                let path = df::join(&home, path);
+                assert!(
+                    roots.iter().any(|(root, _)| path.starts_with(root)),
+                    "{path:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paths_read_with_the_system_separator() {
+        let path = df::join(Path::new("home"), "AppData/Local/npm-cache");
+        assert_eq!(
+            path,
+            Path::new("home")
+                .join("AppData")
+                .join("Local")
+                .join("npm-cache")
+        );
+        let shown = path.display().to_string();
+        let other = if cfg!(windows) { '/' } else { '\\' };
+        assert!(!shown.contains(other), "{shown}");
+    }
+
+    /// Like the Recycle Bin: a root other than home whose contents go, while
+    /// it stays, along with what must stay inside it. Home is never emptied.
+    #[test]
+    fn empties_a_bin_but_never_home() {
+        let root = std::env::temp_dir().join(format!("bd-bin-{}", std::process::id()));
+        let (home, bin) = (root.join("home"), root.join("bin"));
+        fs::create_dir_all(bin.join("folder")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        for f in [
+            "bin/$RABC.txt",
+            "bin/$IABC.txt",
+            "bin/desktop.ini",
+            "bin/folder/f",
+            "home/mine",
+        ] {
+            fs::write(root.join(f), "x").unwrap();
+        }
+        let mut guard = Guard::new(&home).unwrap();
+        guard.roots.push(bin.clone());
+        let progress = Progress::default();
+        let clear = Clear {
+            guard: &guard,
+            progress: &progress,
+            freed: &|_| {},
+            kept: &Mutex::default(),
+            left_out: &[],
+        };
+        let ini = bin.join("desktop.ini");
+        run(
+            &How::Contents(vec![(bin.clone(), 0), (home.clone(), 0)], vec![ini.clone()]),
+            &clear,
+        );
+        run(&How::Paths(vec![(bin.clone(), 0)]), &clear);
+        let mut left: Vec<_> = fs::read_dir(&bin)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["desktop.ini"]);
+        assert!(home.join("mine").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The process list is how Windows tells whether an app is open.
+    #[cfg(windows)]
+    #[test]
+    fn lists_running_processes() {
+        let me = std::env::current_exe().unwrap();
+        let running = processes().expect("Windows lists processes");
+        assert!(running.contains(&me.to_string_lossy().to_lowercase()));
     }
 
     #[test]

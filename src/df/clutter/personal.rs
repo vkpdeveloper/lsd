@@ -444,8 +444,7 @@ fn plist_value(plist: &Path, key: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-// Storage is only on macOS and Linux (see `df::AVAILABLE`), so its rules
-// are only tested there.
+// They make symlinks and age folders, which Windows does differently.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

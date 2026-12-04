@@ -234,10 +234,6 @@ fn main() -> ExitCode {
         eprintln!("{}", term::TMUX_HINT);
     }
 
-    if cli.df && !df::AVAILABLE {
-        eprintln!("lsd: {}", df::UNAVAILABLE);
-        return ExitCode::FAILURE;
-    }
     if cli.df && !term.tty {
         eprintln!("lsd: --df needs a terminal");
         return ExitCode::FAILURE;

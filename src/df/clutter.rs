@@ -1034,17 +1034,9 @@ const OPEN_APPS: &[OpenApp] = &[
     },
 ];
 
-/// What runs right now, read at most once per clean and shared by its
-/// items. On Unix each app asks pgrep instead.
-#[derive(Default)]
-struct Running {
-    #[cfg(windows)]
-    processes: std::sync::OnceLock<Option<String>>,
-}
-
 impl OpenApp {
     #[cfg(unix)]
-    fn open(&self, _: &Running) -> bool {
+    fn open(&self) -> bool {
         self.processes.iter().any(|p| {
             Command::new("/usr/bin/pgrep")
                 .args(["-f", p])
@@ -1053,11 +1045,11 @@ impl OpenApp {
         })
     }
 
-    /// Looks through every process's path and command line, ignoring case
-    /// as Windows does. When they can't be read, the app may be open.
+    /// Looks through every process's program, ignoring case as Windows
+    /// does. When they can't be read, the app may be open.
     #[cfg(windows)]
-    fn open(&self, running: &Running) -> bool {
-        let Some(running) = running.processes.get_or_init(processes) else {
+    fn open(&self) -> bool {
+        let Some(running) = processes() else {
             return true;
         };
         self.processes
@@ -1066,15 +1058,16 @@ impl OpenApp {
     }
 }
 
-/// Every process's path and command line, lowercased, one per line.
+/// Every process's program, lowercased, one per line. Each starts with `\`
+/// so a pattern like `\steam.exe` also matches a bare file name, all
+/// Windows shows of a program run as administrator.
 #[cfg(windows)]
 fn processes() -> Option<String> {
-    const LIST: &str = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ExecutablePath) $($_.CommandLine)\" }";
-    let out = run_for(
-        Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", LIST]),
-        Duration::from_secs(20),
-    )?;
-    Some(out.to_lowercase())
+    let running = crate::win::processes()?;
+    let lines = running
+        .iter()
+        .map(|(_, path)| format!("\\{}\n", path.display()));
+    Some(lines.collect::<String>().to_lowercase())
 }
 
 /// Caches that break something when deleted: licenses, text recognition,
@@ -2136,11 +2129,10 @@ impl Chosen {
 pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>) {
     progress.start_cleaning();
     std::thread::spawn(move || {
-        let running = Running::default();
         std::thread::scope(|scope| {
             for chosen in chosen {
                 let i = chosen.item;
-                let (item, progress, running) = (&items[i], &*progress, &running);
+                let (item, progress) = (&items[i], &*progress);
                 scope.spawn(move || {
                     progress.set_cleaning(i, true);
                     let freed = |bytes: u64| {
@@ -2152,7 +2144,7 @@ pub fn clean(items: Arc<Vec<Item>>, chosen: Vec<Chosen>, progress: Arc<Progress>
                         }
                     };
                     let before = item.bytes();
-                    let open = item.app.filter(|a| a.open(running));
+                    let open = item.app.filter(|a| a.open());
                     let kept = Mutex::new(Vec::new());
                     if let Some(app) = open {
                         // Left for next time, after the app quits.
@@ -2382,20 +2374,11 @@ fn process_name(pid: u32) -> String {
 }
 
 /// The name of the program process `pid` runs, empty when there is none.
-/// tasklist prints a note instead of a line when nothing matches.
 #[cfg(windows)]
 fn process_name(pid: u32) -> String {
-    let filter = format!("PID eq {pid}");
-    let out = Command::new("tasklist.exe")
-        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
-        .output();
-    let out = out
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    // "qemu-system-x86_64.exe","1234",...
-    out.lines()
-        .find_map(|line| line.strip_prefix('"')?.split_once('"'))
-        .map(|(name, _)| name.to_string())
+    let running = crate::win::processes().unwrap_or_default();
+    let path = running.into_iter().find(|(id, _)| *id == pid);
+    path.and_then(|(_, path)| Some(path.file_name()?.to_string_lossy().into_owned()))
         .unwrap_or_default()
 }
 
@@ -3297,7 +3280,7 @@ mod tests {
     #[test]
     fn lists_running_processes() {
         let me = std::env::current_exe().unwrap();
-        let running = processes().expect("PowerShell lists processes");
+        let running = processes().expect("Windows lists processes");
         assert!(running.contains(&me.to_string_lossy().to_lowercase()));
     }
 

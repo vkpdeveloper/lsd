@@ -493,6 +493,56 @@ pub fn user_sid() -> Option<String> {
 /// of its own, and Ctrl-C in lsd's console never reaches it.
 pub const DETACHED: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
 
+/// Every running process: its id and the program it runs. That is the full
+/// path when Windows shows it, else only the file name, as for a program
+/// run as administrator.
+pub fn processes() -> Option<Vec<(u32, PathBuf)>> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let snapshot = Owned(snapshot);
+    // SAFETY: plain data, valid zeroed.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = Vec::new();
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more {
+        let pid = entry.th32ProcessID;
+        let path = process_path(pid).unwrap_or_else(|| {
+            let name = &entry.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            OsString::from_wide(&name[..len]).into()
+        });
+        found.push((pid, path));
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    Some(found)
+}
+
+fn process_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let process = Owned(process);
+    let mut buf = vec![0u16; 4096];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    } != 0;
+    ok.then(|| OsString::from_wide(&buf[..len as usize]).into())
+}
+
 /// A handle closed when dropped.
 struct Owned(HANDLE);
 

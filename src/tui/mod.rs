@@ -81,14 +81,18 @@ pub struct Options {
     pub cwd_file: Option<PathBuf>,
     /// Opens on Storage instead of the folder (`lsd --df`).
     pub storage: bool,
-    /// `--picker`: the paths picked are written here, one per line. Quitting
-    /// without picking writes nothing.
-    pub picker: Option<PathBuf>,
+    /// `--picker`: Enter on a file picks it, and `run` returns what was
+    /// picked.
+    pub picker: bool,
 }
 
 type Backend = CrosstermBackend<BufWriter<Stdout>>;
 
-pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
+/// Returns what was picked with `--picker`: nothing if you quit without
+/// picking, or when not picking.
+pub fn run(term: &Term, opts: Options) -> anyhow::Result<Vec<PathBuf>> {
+    // Picking a file doesn't move the shell.
+    let cwd_file = opts.cwd_file.filter(|_| !opts.picker);
     let start =
         std::fs::canonicalize(&opts.start).with_context(|| format!("{}", opts.start.display()))?;
     let (dir, select) = if start.is_dir() {
@@ -111,7 +115,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         app.say("lsd counts users anonymously (off in g,)");
     }
     app.fixes = fixes::Fixes::start(term.tmux_hint);
-    if opts.picker.is_some() {
+    if opts.picker {
         app.picker = true;
         app.say("Enter picks a file, or the marked ones. q cancels.");
     }
@@ -140,7 +144,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
     let mut cleanup = tui.pics.cleanup();
     // The terminal heard of every folder lsd showed. Unless the shell follows
     // lsd there (`--cwd-file`), it hears the shell's own folder again.
-    if opts.cwd_file.is_none() || tui.app.stay_put {
+    if cwd_file.is_none() || tui.app.stay_put {
         cleanup.extend(here::back_to_shell());
     }
     restore(&mut terminal, &cleanup, tui.kitty_keys);
@@ -151,18 +155,8 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         tui.app.sizes.report();
         tui.app.finder.report();
     }
-    if let Some(file) = &opts.picker
-        && !tui.app.picked.is_empty()
-    {
-        let mut lines = Vec::new();
-        for path in &tui.app.picked {
-            lines.extend_from_slice(path.as_os_str().as_encoded_bytes());
-            lines.push(b'\n');
-        }
-        std::fs::write(file, lines).with_context(|| format!("{}", file.display()))?;
-    }
     // After `Q`, nothing is written, so the shell stays where it was.
-    if let Some(file) = &opts.cwd_file
+    if let Some(file) = &cwd_file
         && !tui.app.stay_put
     {
         // A shell can't cd into an archive, only next to it.
@@ -170,7 +164,7 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         std::fs::write(file, cwd.as_os_str().as_encoded_bytes())
             .with_context(|| format!("{}", file.display()))?;
     }
-    result
+    result.map(|()| tui.app.picked)
 }
 
 /// With `kitty_keys`, the terminal said it speaks the kitty keyboard protocol,

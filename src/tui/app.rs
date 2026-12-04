@@ -385,7 +385,7 @@ pub struct App {
     pub stay_put: bool,
     /// `--picker`: Enter on a file picks it, or the marked items, and quits.
     pub picker: bool,
-    /// What was picked, written to the `--picker` file on quit.
+    /// What was picked, which lsd prints on quit.
     pub picked: Vec<PathBuf>,
     pub tabs: Tabs,
     pub keymap: Keymap,

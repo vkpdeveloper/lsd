@@ -131,13 +131,14 @@ Printing (`lsd -l`, `lsd data.json`, `lsd | head`) works as before.
 
 ## Picker
 
-`lsd --picker FILE` turns lsd into a file picker for scripts and editors.
-Enter on a file, or on the marked items (`m`), writes their full paths to
-`FILE`, one per line, and quits. Enter on a folder still goes into it.
-Quitting without picking writes nothing.
+`lsd --picker` opens lsd as a file picker. Enter on a file prints its path
+and quits, so other commands can use it. Mark several with `m` to print
+them all, one per line. Enter on a folder still goes into it, and quitting
+without picking prints nothing.
 
 ```sh
-lsd --picker /tmp/picked && vim "$(head -1 /tmp/picked)"
+vim "$(lsd --picker)"
+lsd --picker ~/Downloads   # start in another folder
 ```
 
 ## Browser keys

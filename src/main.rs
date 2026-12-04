@@ -33,7 +33,9 @@ mod usage;
 mod view;
 mod zoxide;
 
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -124,10 +126,10 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     cwd_file: Option<PathBuf>,
 
-    /// Pick files: Enter on a file (or on the marked ones) writes their paths
-    /// to FILE, one per line, and quits. Quitting without picking writes nothing.
-    #[arg(long, value_name = "FILE")]
-    picker: Option<PathBuf>,
+    /// Pick files: Enter on a file (or on the marked ones) prints their paths,
+    /// one per line, and quits, for `vim "$(lsd --picker)"`.
+    #[arg(long)]
+    picker: bool,
 
     // The tasks below can't be `exclusive`: the function from --init adds
     // --cwd-file to every command, `lsd --update` too. Only one runs.
@@ -149,7 +151,7 @@ impl Cli {
     /// Browse unless asked for a printed view, given several paths or a file
     /// (`lsd data.json` shows the file), or printing to a pipe.
     fn browse(&self, term: &Term) -> bool {
-        if self.interactive || self.df || self.picker.is_some() {
+        if self.interactive || self.df || self.picker {
             return true;
         }
         let printed = self.list || self.tree || self.gallery || self.one || self.print;
@@ -207,6 +209,18 @@ fn main() -> ExitCode {
     if cli.uninstall {
         return setup::uninstall();
     }
+    // Before anything looks at the terminal.
+    let picked_out = if cli.picker {
+        match picker_stdout() {
+            Ok(out) => Some(out),
+            Err(_) => {
+                eprintln!("lsd: --picker needs a terminal");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let config = config::load();
     cli.configure(&config.prefs);
     let term = Term::detect();
@@ -217,10 +231,6 @@ fn main() -> ExitCode {
 
     if cli.df && !term.tty {
         eprintln!("lsd: --df needs a terminal");
-        return ExitCode::FAILURE;
-    }
-    if cli.picker.is_some() && !term.tty {
-        eprintln!("lsd: --picker needs a terminal");
         return ExitCode::FAILURE;
     }
     if cli.browse(&term) {
@@ -237,10 +247,13 @@ fn main() -> ExitCode {
             config,
             cwd_file: cli.cwd_file.clone(),
             storage: cli.df,
-            picker: cli.picker.clone(),
+            picker: cli.picker,
         };
         return match tui::run(&term, opts) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(picked) => match picked_out {
+                Some(out) => print_picked(out, &picked),
+                None => ExitCode::SUCCESS,
+            },
             Err(err) => {
                 eprintln!("lsd: {err:#}");
                 ExitCode::FAILURE
@@ -261,6 +274,40 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         // A closed pipe (`lsd | head`) is not an error.
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("lsd: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `--picker` prints what was picked, which `$(lsd --picker)` captures, so
+/// the browser can't draw on stdout. fd 1 becomes the terminal, for the
+/// browser and any program it hands the terminal to (Leaf, the editor), and
+/// the real stdout is kept for the paths.
+fn picker_stdout() -> io::Result<File> {
+    let tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+    let out = io::stdout().as_fd().try_clone_to_owned()?;
+    // SAFETY: both are open descriptors. fd 1 is replaced, not closed.
+    if unsafe { libc::dup2(tty.as_raw_fd(), libc::STDOUT_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(File::from(out))
+}
+
+/// One path per line. Quitting without picking fails, like fzf, so
+/// `f=$(lsd --picker) && vim "$f"` does nothing then.
+fn print_picked(mut out: File, picked: &[PathBuf]) -> ExitCode {
+    if picked.is_empty() {
+        return ExitCode::FAILURE;
+    }
+    let mut lines = Vec::new();
+    for path in picked {
+        lines.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        lines.push(b'\n');
+    }
+    match out.write_all(&lines) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("lsd: {err}");
             ExitCode::FAILURE

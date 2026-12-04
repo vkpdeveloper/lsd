@@ -24,11 +24,6 @@ use std::thread;
 use clutter::Item;
 use tree::Tree;
 
-/// Storage knows where macOS and Linux keep caches and leftovers. On
-/// Windows it stays out of sight until it knows Windows' own.
-pub const AVAILABLE: bool = cfg!(unix);
-pub const UNAVAILABLE: &str = "Storage isn’t on Windows yet.";
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Category {
     Apps,
@@ -66,7 +61,7 @@ impl Category {
             Category::Music => "Music",
             Category::System => "System data",
             Category::Caches => "Caches",
-            Category::Trash => "Trash",
+            Category::Trash => crate::fsops::TRASH,
         }
     }
 }
@@ -209,11 +204,31 @@ pub fn home() -> PathBuf {
     crate::places::home_dir().unwrap_or_else(|| "/".into())
 }
 
-/// Where each category lives. System data is whatever the disk uses beyond these.
+/// `rel`, written with `/`, inside `base`, with the system's own separator,
+/// so paths read as `~\AppData\Local\npm-cache` on Windows.
+pub(crate) fn join(base: &Path, rel: &str) -> PathBuf {
+    let mut path = base.to_path_buf();
+    path.extend(rel.split('/'));
+    path
+}
+
+/// Where each category lives. System data is whatever the disk uses beyond
+/// these. The scan walks each root on its own, so none is inside another:
+/// that would count it twice.
 pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
-    let h = |p: &str| home.join(p);
+    let h = |p: &str| join(home, p);
+    let mut roots: Vec<(PathBuf, Category)> = Vec::new();
+    let mut add = |path: PathBuf, category| {
+        // A link to another folder would count that folder twice.
+        let apart = roots
+            .iter()
+            .all(|(root, _)| !root.starts_with(&path) && !path.starts_with(root));
+        if apart && !path.is_symlink() {
+            roots.push((path, category));
+        }
+    };
     #[cfg(target_os = "macos")]
-    let mut roots = vec![
+    let system = vec![
         ("/Applications".into(), Category::Apps),
         (h("Applications"), Category::Apps),
         (h("Library/Developer"), Category::Developer),
@@ -227,8 +242,8 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".Trash"), Category::Trash),
     ];
     // Installed software lives in /usr and /opt plus Flatpak and Snap.
-    #[cfg(not(target_os = "macos"))]
-    let mut roots = vec![
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let system = vec![
         ("/usr".into(), Category::Apps),
         ("/opt".into(), Category::Apps),
         ("/var/lib/flatpak".into(), Category::Apps),
@@ -243,6 +258,18 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
         (h(".cache"), Category::Caches),
         (h(".local/share/Trash"), Category::Trash),
     ];
+    #[cfg(windows)]
+    let system = windows_roots(home);
+    for (path, category) in system {
+        add(path, category);
+    }
+    // Windows has no one folder for caches: each tool keeps its own in
+    // AppData, so the scan covers the ones Storage clears.
+    if cfg!(windows) {
+        for (path, category) in clutter::appdata_roots() {
+            add(h(path), category);
+        }
+    }
     for dev in clutter::EXTRA_ROOTS
         .iter()
         .chain(clutter::PROJECTS)
@@ -258,13 +285,34 @@ pub(crate) fn roots(home: &Path) -> Vec<(PathBuf, Category)> {
             "Library/pnpm",
         ])
     {
-        let path = h(dev);
-        // ~/.cache is already the Caches root on Linux. A link to another
-        // folder would count that folder twice.
-        if roots.iter().all(|(root, _)| *root != path) && !path.is_symlink() {
-            roots.push((path, Category::Developer));
-        }
+        add(h(dev), Category::Developer);
     }
+    roots
+}
+
+/// Program Files and the apps installed for this user alone, the user's
+/// folders wherever they were moved (into OneDrive, say), and the Recycle
+/// Bin of the system drive.
+#[cfg(windows)]
+fn windows_roots(home: &Path) -> Vec<(PathBuf, Category)> {
+    use crate::win::{self, *};
+    let known = |id, name: &str| win::known_folder(id).unwrap_or_else(|| home.join(name));
+    let mut roots: Vec<(PathBuf, Category)> =
+        ["ProgramFiles", "ProgramFiles(x86)", "ProgramFiles(Arm)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|dir| (PathBuf::from(dir), Category::Apps))
+            .collect();
+    roots.extend([
+        (join(home, "AppData/Local/Programs"), Category::Apps),
+        (known(&FOLDERID_Pictures, "Pictures"), Category::Photos),
+        (known(&FOLDERID_Videos, "Videos"), Category::Movies),
+        (known(&FOLDERID_Documents, "Documents"), Category::Documents),
+        (known(&FOLDERID_Desktop, "Desktop"), Category::Documents),
+        (known(&FOLDERID_Downloads, "Downloads"), Category::Documents),
+        (known(&FOLDERID_Music, "Music"), Category::Music),
+    ]);
+    roots.extend(crate::places::trash_dir().map(|bin| (bin, Category::Trash)));
     roots
 }
 

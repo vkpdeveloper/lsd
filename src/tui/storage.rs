@@ -347,11 +347,14 @@ impl Storage {
         self.beat = Some(Instant::now());
     }
 
+    /// Docker only when it is installed. Apps not on Windows, where apps
+    /// are removed from Settings, which lsd doesn't read.
     fn sections(&self) -> impl Iterator<Item = Section> + use<> {
         let docker = self.docker.bin.is_some();
         Section::ALL
             .into_iter()
             .filter(move |&s| s != Section::Docker || docker)
+            .filter(|&s| s != Section::Apps || !cfg!(windows))
     }
 
     fn show(&mut self, section: Section) {

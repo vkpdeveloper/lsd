@@ -106,7 +106,8 @@ pub fn base_dir(base: Base) -> Option<PathBuf> {
 }
 
 /// The disk space a file takes. Windows says it only when the file is
-/// opened, so there it is the file's length.
+/// opened, so there it is the file's length, or nothing for a file kept
+/// only online, as OneDrive does until it is opened.
 pub fn allocated(md: &Metadata) -> u64 {
     #[cfg(unix)]
     {
@@ -114,7 +115,14 @@ pub fn allocated(md: &Metadata) -> u64 {
     }
     #[cfg(windows)]
     {
-        md.len()
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS.
+        const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+        if md.file_attributes() & ONLINE_ONLY != 0 {
+            0
+        } else {
+            md.len()
+        }
     }
 }
 
@@ -128,7 +136,7 @@ pub fn disk_bytes(md: &Metadata) -> u64 {
     }
     #[cfg(windows)]
     {
-        md.len()
+        allocated(md)
     }
 }
 

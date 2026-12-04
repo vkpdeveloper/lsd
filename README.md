@@ -47,7 +47,7 @@ Try it in your browser at [lsd.today](https://lsd.today).
   (kept in `~/.local/state/lsd/recent`), and disks.
 - Storage: what fills your disk and what can go, from caches and build
   folders to copies of your files, apps and Docker. `lsd --df` opens it. See
-  [Storage](#storage). Not on Windows yet.
+  [Storage](#storage).
 - PDFs, EPUBs, Markdown and office files open in
   [Leaf](https://github.com/DeepanshuMishraa/leaf), right in the terminal.
   Quit Leaf and you are back where you were. See [Leaf](#leaf) for the list.
@@ -554,8 +554,8 @@ they stay as fast as `ls`.
 
 ## Storage
 
-Storage shows what fills your disk and what can be cleared, on macOS and
-Linux. Open it with `lsd --df`, `gf`, `:df` or Storage in the sidebar. It takes the place of the
+Storage shows what fills your disk and what can be cleared, on macOS, Linux
+and Windows. Open it with `lsd --df`, `gf`, `:df` or Storage in the sidebar. It takes the place of the
 files, like a folder: the sidebar and tabs stay, and `Esc` or Back returns to
 where you were.
 
@@ -568,7 +568,7 @@ the disk holds beyond everything lsd counted. Below it are four sections.
 | --- | --- |
 | Cleanup | What comes back on its own: package manager and build caches, `node_modules` and build folders, app and editor caches, old logs and temp files, simulators, old versions of command line tools, installers and the Trash. Developer caches and what is safe to clear start picked. What may hold your own work, like site data, chat media, backups and Time Machine snapshots, waits unpicked under Check first |
 | Your files | The same file in more than one place, and screenshots older than 90 days. Copies under 1 MB and project folders are left out |
-| Apps | Apps by size, with the files each keeps in your home folder |
+| Apps | Apps by size, with the files each keeps in your home folder. Not on Windows |
 | Docker | Container logs, old builds, the build cache, unused images, stopped containers and unused volumes. Only when Docker is installed |
 
 The details beside the list say what clearing the selected row touches, line
@@ -925,7 +925,10 @@ What differs from macOS and Linux:
 
 - `D` moves items to the Recycle Bin, and `b` puts them back from there.
 - Tags need NTFS. On other disks they are kept only in lsd's list.
-- Storage isn't on Windows yet.
+- Storage looks at the Windows drive. It clears what tools and apps keep in
+  `AppData`, your temp folder and the Recycle Bin, and never touches
+  Program Files. Apps are removed from Windows Settings, so it has no Apps
+  section.
 - Text you paste arrives as typed keys, since Windows' console doesn't mark
   pastes. In the SQL editor, paste in insert mode.
 - Making symbolic links needs Developer Mode or an admin. Without either,

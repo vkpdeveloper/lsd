@@ -20,50 +20,93 @@ const MIN_LINE: u64 = 1_000_000;
 const DETAIL: &str =
     "What sites saved, like offline videos and app data. Clearing a site can sign you out of it.";
 
-/// Browsers built on Chromium: the item, and where the browser keeps its
-/// profiles on macOS and on Linux, relative to home. Empty where it has none.
-const CHROMIUMS: &[(&str, &str, &str)] = &[
-    (
+/// A browser built on Chromium: its item, and where it keeps its profiles
+/// on each system, relative to home. Empty where it has none.
+pub(super) struct Chromium {
+    pub item: &'static str,
+    mac: &'static str,
+    linux: &'static str,
+    pub windows: &'static str,
+}
+
+const fn chromium(
+    item: &'static str,
+    mac: &'static str,
+    linux: &'static str,
+    windows: &'static str,
+) -> Chromium {
+    Chromium {
+        item,
+        mac,
+        linux,
+        windows,
+    }
+}
+
+pub(super) const CHROMIUMS: &[Chromium] = &[
+    chromium(
         "Chrome site data",
         "Library/Application Support/Google/Chrome",
         ".config/google-chrome",
+        "AppData/Local/Google/Chrome/User Data",
     ),
-    (
+    chromium(
         "Chrome Beta site data",
         "Library/Application Support/Google/Chrome Beta",
         ".config/google-chrome-beta",
+        "AppData/Local/Google/Chrome Beta/User Data",
     ),
-    (
+    chromium(
         "Chrome Canary site data",
         "Library/Application Support/Google/Chrome Canary",
         ".config/google-chrome-canary",
+        "AppData/Local/Google/Chrome SxS/User Data",
     ),
-    (
+    chromium(
         "Chromium site data",
         "Library/Application Support/Chromium",
         ".config/chromium",
+        "AppData/Local/Chromium/User Data",
     ),
-    (
+    chromium(
         "Brave site data",
         "Library/Application Support/BraveSoftware/Brave-Browser",
         ".config/BraveSoftware/Brave-Browser",
+        "AppData/Local/BraveSoftware/Brave-Browser/User Data",
     ),
-    (
+    chromium(
         "Edge site data",
         "Library/Application Support/Microsoft Edge",
         ".config/microsoft-edge",
+        "AppData/Local/Microsoft/Edge/User Data",
     ),
-    (
+    chromium(
         "Arc site data",
         "Library/Application Support/Arc/User Data",
         "",
+        "",
     ),
-    (
+    chromium(
         "Vivaldi site data",
         "Library/Application Support/Vivaldi",
         ".config/vivaldi",
+        "AppData/Local/Vivaldi/User Data",
     ),
 ];
+
+impl Chromium {
+    /// Where its profiles are on this system, if it has any here.
+    pub fn dir(&self, home: &Path) -> Option<PathBuf> {
+        let dir = if cfg!(target_os = "macos") {
+            self.mac
+        } else if cfg!(windows) {
+            self.windows
+        } else {
+            self.linux
+        };
+        (!dir.is_empty()).then(|| crate::df::join(home, dir))
+    }
+}
 
 const FIREFOX: &str = "Firefox site data";
 
@@ -73,32 +116,48 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Chrome",
         items: &["Chrome site data"],
-        processes: &["Google Chrome.app/", "/opt/google/chrome/"],
+        processes: &[
+            "Google Chrome.app/",
+            "/opt/google/chrome/",
+            "\\Google\\Chrome\\Application\\",
+        ],
     },
     OpenApp {
         name: "Chrome Beta",
         items: &["Chrome Beta site data"],
-        processes: &["Google Chrome Beta.app/", "/opt/google/chrome-beta/"],
+        processes: &[
+            "Google Chrome Beta.app/",
+            "/opt/google/chrome-beta/",
+            "\\Google\\Chrome Beta\\Application\\",
+        ],
     },
     OpenApp {
         name: "Chrome Canary",
         items: &["Chrome Canary site data"],
-        processes: &["Google Chrome Canary.app/", "/opt/google/chrome-canary/"],
+        processes: &[
+            "Google Chrome Canary.app/",
+            "/opt/google/chrome-canary/",
+            "\\Google\\Chrome SxS\\Application\\",
+        ],
     },
     OpenApp {
         name: "Chromium",
         items: &["Chromium site data"],
-        processes: &["Chromium.app/", "/chromium"],
+        processes: &["Chromium.app/", "/chromium", "\\Chromium\\Application\\"],
     },
     OpenApp {
         name: "Brave",
         items: &["Brave site data"],
-        processes: &["Brave Browser.app/", "/brave"],
+        processes: &["Brave Browser.app/", "/brave", "\\brave.exe"],
     },
     OpenApp {
         name: "Edge",
         items: &["Edge site data"],
-        processes: &["Microsoft Edge.app/", "/opt/microsoft/msedge/"],
+        processes: &[
+            "Microsoft Edge.app/",
+            "/opt/microsoft/msedge/",
+            "\\msedge.exe",
+        ],
     },
     OpenApp {
         name: "Arc",
@@ -108,7 +167,7 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
     OpenApp {
         name: "Vivaldi",
         items: &["Vivaldi site data"],
-        processes: &["Vivaldi.app/", "/opt/vivaldi/"],
+        processes: &["Vivaldi.app/", "/opt/vivaldi/", "\\vivaldi.exe"],
     },
     OpenApp {
         name: "Firefox",
@@ -119,27 +178,30 @@ pub(super) const OPEN_APPS: &[OpenApp] = &[
             "Firefox Developer Edition.app/",
             "Firefox Nightly.app/",
             "/firefox",
+            "\\firefox.exe",
         ],
     },
 ];
 
 pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
-    let mac = cfg!(target_os = "macos");
     let mut found = Vec::new();
-    for (name, on_mac, on_linux) in CHROMIUMS {
-        let dir = if mac { on_mac } else { on_linux };
-        if dir.is_empty() {
+    for browser in CHROMIUMS {
+        let Some(dir) = browser.dir(home) else {
             continue;
-        }
-        let dir = home.join(dir);
+        };
         found.push(item(
-            name,
+            browser.item,
             &chromium_profiles(&dir),
             category_of(roots, &dir),
         ));
     }
-    let firefox: Vec<PathBuf> = if mac {
+    let firefox: Vec<PathBuf> = if cfg!(target_os = "macos") {
         vec![home.join("Library/Application Support/Firefox/Profiles")]
+    } else if cfg!(windows) {
+        vec![crate::df::join(
+            home,
+            "AppData/Roaming/Mozilla/Firefox/Profiles",
+        )]
     } else {
         vec![
             home.join(".mozilla/firefox"),
@@ -1034,8 +1096,12 @@ mod tests {
 
     #[test]
     fn every_browser_waits_until_it_is_closed() {
-        for (item, _, _) in CHROMIUMS {
-            assert!(super::super::open_app(item).is_some(), "{item}");
+        for browser in CHROMIUMS {
+            assert!(
+                super::super::open_app(browser.item).is_some(),
+                "{}",
+                browser.item
+            );
         }
         assert!(super::super::open_app(FIREFOX).is_some());
     }

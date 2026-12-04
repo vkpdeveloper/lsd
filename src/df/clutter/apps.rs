@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use super::{DAY, Found, How, Pick, category_of, count, dir_size, run_for};
+use super::{DAY, Found, How, Pick, category_of, count, dir_size, run_for, sites};
 use crate::df::Category;
 use crate::df::access;
 
@@ -34,26 +34,27 @@ const CHROMIUM_CACHES: &[&str] = &[
 /// Whether the app with data in `dir` is running. A browser holds its lock
 /// in the folder above its profiles, as in google-chrome/Default.
 pub(super) fn locked(dir: &Path) -> bool {
-    dir.ancestors().take(3).any(|dir| {
-        chromium_running(&dir.join("SingletonLock"))
-            || fs::symlink_metadata(dir.join("code.lock")).is_ok()
-    })
+    dir.ancestors()
+        .take(3)
+        .any(|dir| chromium_running(dir) || fs::symlink_metadata(dir.join("code.lock")).is_ok())
 }
 
-/// Chromium on Windows keeps no SingletonLock; a lock left there counts as
-/// running, so nothing is cleared from under an app.
+/// Whether a Chromium with its data in `dir` runs. On Windows it holds a
+/// file named lockfile there, which Windows deletes as it exits, even when
+/// it crashes.
 #[cfg(windows)]
-fn chromium_running(lock: &Path) -> bool {
-    lock.exists()
+fn chromium_running(dir: &Path) -> bool {
+    dir.join("lockfile").exists()
 }
 
-/// Whether the Chromium that made this SingletonLock still runs. The lock
-/// is a link to "hostname-pid", and one left by a crash stays behind, as
-/// test browsers often do. One made under another hostname is stale too:
-/// a running app would have used this one.
+/// Whether a Chromium with its data in `dir` runs. Its SingletonLock is a
+/// link to "hostname-pid", and one left by a crash stays behind, as test
+/// browsers often do. One made under another hostname is stale too: a
+/// running app would have used this one.
 #[cfg(unix)]
-fn chromium_running(lock: &Path) -> bool {
-    let Ok(target) = fs::read_link(lock) else {
+fn chromium_running(dir: &Path) -> bool {
+    let lock = dir.join("SingletonLock");
+    let Ok(target) = fs::read_link(&lock) else {
         // A plain file, or none at all.
         return lock.exists();
     };
@@ -75,11 +76,7 @@ fn chromium_running(lock: &Path) -> bool {
 pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
     let mut found = Vec::new();
     let mac = cfg!(target_os = "macos");
-    let support = home.join(if mac {
-        "Library/Application Support"
-    } else {
-        ".config"
-    });
+    let support = super::app_support(home);
     let category = |path: &Path| category_of(roots, path);
     // Other apps' containers and Messages are readable only with Full
     // Disk Access; without it, reading them would make macOS ask.
@@ -95,7 +92,19 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
                 .filter(|s| fs::symlink_metadata(s).is_ok_and(|m| m.is_dir())),
         );
     }
-    found.extend(electron(&supports, category(&support)));
+    let mut apps: Vec<(String, PathBuf)> = supports
+        .iter()
+        .flat_map(|s| children(s))
+        .filter_map(|app| Some((app.file_name()?.to_string_lossy().into_owned(), app)))
+        .collect();
+    // Browsers on Windows keep their data deeper, in AppData\Local.
+    if cfg!(windows) {
+        apps.extend(sites::CHROMIUMS.iter().filter_map(|browser| {
+            let name = browser.item.trim_end_matches(" site data");
+            Some((name.to_string(), browser.dir(home)?))
+        }));
+    }
+    found.extend(electron(apps, category(&support)));
     found.extend(test_profiles(&support, category(&support)));
     found.extend(agent_versions(home, &support, roots));
     found.extend(codex_runtimes(home, roots));
@@ -118,14 +127,12 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
     });
 
     // Chrome downloads these again when a feature needs them.
-    let chromes: &[&str] = if mac {
-        &["Google/Chrome", "Chromium"]
-    } else {
-        &["google-chrome", "chromium"]
-    };
-    let models: Vec<(PathBuf, u64)> = chromes
+    let chromes = sites::CHROMIUMS
         .iter()
-        .flat_map(|c| children(&support.join(c)))
+        .filter(|b| matches!(b.item, "Chrome site data" | "Chromium site data"))
+        .filter_map(|b| b.dir(home));
+    let models: Vec<(PathBuf, u64)> = chromes
+        .flat_map(|c| children(&c))
         .filter(|p| {
             p.file_name().is_some_and(|n| {
                 let n = n.to_string_lossy();
@@ -147,8 +154,11 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
         how: How::Paths(models),
     });
 
+    // On Windows Steam is in Program Files, which clearing never touches.
     let steam_roots = if mac {
         vec![support.join("Steam")]
+    } else if cfg!(windows) {
+        Vec::new()
     } else {
         vec![
             home.join(".local/share/Steam"),
@@ -168,15 +178,17 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
             .map(|p| root.join(p))
         })
         .collect();
-    let (bytes, how) = contents(steam);
-    found.push(Found {
-        name: "Steam caches".into(),
-        detail: "Web pages, shaders and logs. Rebuilt by Steam.".into(),
-        category: category(&steam_roots[0]),
-        pick: Pick::On,
-        bytes,
-        how,
-    });
+    if let Some(steam_root) = steam_roots.first() {
+        let (bytes, how) = contents(steam);
+        found.push(Found {
+            name: "Steam caches".into(),
+            detail: "Web pages, shaders and logs. Rebuilt by Steam.".into(),
+            category: category(steam_root),
+            pick: Pick::On,
+            bytes,
+            how,
+        });
+    }
 
     if mac {
         let updates: Vec<PathBuf> = ["iPhone", "iPad", "iPod", "Apple TV"]
@@ -212,7 +224,7 @@ pub(super) fn find(home: &Path, roots: &[(PathBuf, Category)]) -> Vec<Found> {
                 how,
             });
         }
-    } else {
+    } else if !cfg!(windows) {
         found.extend(sandboxed(home, roots));
     }
 
@@ -242,13 +254,13 @@ pub(super) fn children(dir: &Path) -> Vec<PathBuf> {
     })
 }
 
-/// Chromium caches inside every browser's and Electron app's data folder in
-/// any of `supports`: the folder itself, like discord, or a profile up to two
-/// levels down, like google-chrome/Default or BraveSoftware/Brave-Browser/Default.
-fn electron(supports: &[PathBuf], category: Category) -> Vec<Found> {
+/// Chromium caches inside each browser's and Electron app's data folder,
+/// named: the folder itself, like discord, or a profile up to two levels
+/// down, like google-chrome/Default or BraveSoftware/Brave-Browser/Default.
+fn electron(found_apps: Vec<(String, PathBuf)>, category: Category) -> Vec<Found> {
     let mut apps = Vec::new();
     let mut names = Vec::new();
-    for app in supports.iter().flat_map(|s| children(s)) {
+    for (name, app) in found_apps {
         let mut dirs = vec![app.clone()];
         for child in children(&app) {
             dirs.extend(children(&child));
@@ -267,7 +279,7 @@ fn electron(supports: &[PathBuf], category: Category) -> Vec<Found> {
             }
             let leaves: Vec<(PathBuf, u64)> = CHROMIUM_CACHES
                 .iter()
-                .map(|leaf| dir.join(leaf))
+                .map(|leaf| crate::df::join(&dir, leaf))
                 .filter(|p| p.is_dir())
                 .map(|p| {
                     let bytes = dir_size(&p);
@@ -281,8 +293,7 @@ fn electron(supports: &[PathBuf], category: Category) -> Vec<Found> {
             }
         }
         // An app can have data in its container and outside it.
-        let name = app.file_name().map(|n| n.to_string_lossy().into_owned());
-        if found && let Some(name) = name.filter(|n| !names.contains(n)) {
+        if found && !names.contains(&name) {
             names.push(name);
         }
     }

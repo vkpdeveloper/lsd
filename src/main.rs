@@ -124,6 +124,11 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     cwd_file: Option<PathBuf>,
 
+    /// Pick files: Enter on a file (or on the marked ones) writes their paths
+    /// to FILE, one per line, and quits. Quitting without picking writes nothing.
+    #[arg(long, value_name = "FILE")]
+    picker: Option<PathBuf>,
+
     // The tasks below can't be `exclusive`: the function from --init adds
     // --cwd-file to every command, `lsd --update` too. Only one runs.
     /// Print a shell function that moves your shell to the folder you browsed
@@ -144,7 +149,7 @@ impl Cli {
     /// Browse unless asked for a printed view, given several paths or a file
     /// (`lsd data.json` shows the file), or printing to a pipe.
     fn browse(&self, term: &Term) -> bool {
-        if self.interactive || self.df {
+        if self.interactive || self.df || self.picker.is_some() {
             return true;
         }
         let printed = self.list || self.tree || self.gallery || self.one || self.print;
@@ -214,6 +219,10 @@ fn main() -> ExitCode {
         eprintln!("lsd: --df needs a terminal");
         return ExitCode::FAILURE;
     }
+    if cli.picker.is_some() && !term.tty {
+        eprintln!("lsd: --picker needs a terminal");
+        return ExitCode::FAILURE;
+    }
     if cli.browse(&term) {
         let start = cli
             .paths
@@ -228,6 +237,7 @@ fn main() -> ExitCode {
             config,
             cwd_file: cli.cwd_file.clone(),
             storage: cli.df,
+            picker: cli.picker.clone(),
         };
         return match tui::run(&term, opts) {
             Ok(()) => ExitCode::SUCCESS,

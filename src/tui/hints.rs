@@ -326,7 +326,7 @@ pub fn filter(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
     let enter = match app.current() {
         Some(e) if app.visible.len() == 1 && !app.filter.is_empty() => {
             let room = w.saturating_sub(keys_width(&[("Enter", ""), esc]) + 3);
-            let label = format!("{} {}", enter_label(e, tools()), e.name);
+            let label = format!("{} {}", enter_label(e, tools(), app.picker), e.name);
             fmt::ellipsize_end(&label, room as usize)
         }
         _ => "Done".to_string(),
@@ -420,7 +420,7 @@ fn suggest(
     if !e.is_dir && archive::kind(&e.name).is_some() {
         hints.push((A::Extract, "Extract"));
     }
-    hints.push((A::Open, enter_label(e, tools)));
+    hints.push((A::Open, enter_label(e, tools, app.picker)));
     hints.push((A::QuickLook, "Quick Look"));
     // Git shows no diff for binary files, which `sniff` tells apart the
     // same way, by a NUL byte.
@@ -451,7 +451,13 @@ fn tools() -> Tools {
 }
 
 /// What Enter does to `e`, in the order `App::open` decides it.
-fn enter_label(e: &Entry, tools: Tools) -> &'static str {
+fn enter_label(e: &Entry, tools: Tools, picker: bool) -> &'static str {
+    if e.is_dir && !e.name.ends_with(".app") {
+        return "Open";
+    }
+    if picker {
+        return "Pick";
+    }
     if e.is_dir {
         return "Open";
     }

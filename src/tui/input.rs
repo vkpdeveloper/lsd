@@ -695,10 +695,15 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
             }
         }
         A::Right => {
-            if app
-                .current()
-                .is_some_and(|e| e.is_dir || archive::kind(&e.name).is_some())
-            {
+            // When picking, Enter picks; this only goes into folders.
+            let goes_in = app.current().is_some_and(|e| {
+                if app.picker {
+                    e.is_dir && !e.name.ends_with(".app")
+                } else {
+                    e.is_dir || archive::kind(&e.name).is_some()
+                }
+            });
+            if goes_in {
                 app.open();
             }
         }
@@ -1507,6 +1512,28 @@ mod tests {
         let mut stay = app(ABC);
         press(&mut stay, "Q");
         assert!(stay.quit && stay.stay_put, "the shell stays where it was");
+    }
+
+    #[test]
+    fn picker_picks_the_file_or_the_marked_ones() {
+        let mut one = app(ABC);
+        one.picker = true;
+        press(&mut one, "j<CR>");
+        assert!(one.quit);
+        assert_eq!(one.picked, [Path::new(DIR).join(ABC[1])]);
+
+        let mut marked = app(ABC);
+        marked.picker = true;
+        press(&mut marked, "mmk<CR>");
+        assert_eq!(
+            marked.picked,
+            [Path::new(DIR).join(ABC[0]), Path::new(DIR).join(ABC[1])]
+        );
+
+        let mut cancel = app(ABC);
+        cancel.picker = true;
+        press(&mut cancel, "q");
+        assert!(cancel.quit && cancel.picked.is_empty());
     }
 
     #[test]

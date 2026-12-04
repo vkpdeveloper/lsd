@@ -81,6 +81,9 @@ pub struct Options {
     pub cwd_file: Option<PathBuf>,
     /// Opens on Storage instead of the folder (`lsd --df`).
     pub storage: bool,
+    /// `--picker`: the paths picked are written here, one per line. Quitting
+    /// without picking writes nothing.
+    pub picker: Option<PathBuf>,
 }
 
 type Backend = CrosstermBackend<BufWriter<Stdout>>;
@@ -108,6 +111,10 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         app.say("lsd counts users anonymously (off in g,)");
     }
     app.fixes = fixes::Fixes::start(term.tmux_hint);
+    if opts.picker.is_some() {
+        app.picker = true;
+        app.say("Enter picks a file, or the marked ones. q cancels.");
+    }
     if opts.storage {
         app.show_storage();
     }
@@ -143,6 +150,16 @@ pub fn run(term: &Term, opts: Options) -> anyhow::Result<()> {
         tui.app.git.report();
         tui.app.sizes.report();
         tui.app.finder.report();
+    }
+    if let Some(file) = &opts.picker
+        && !tui.app.picked.is_empty()
+    {
+        let mut lines = Vec::new();
+        for path in &tui.app.picked {
+            lines.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            lines.push(b'\n');
+        }
+        std::fs::write(file, lines).with_context(|| format!("{}", file.display()))?;
     }
     // After `Q`, nothing is written, so the shell stays where it was.
     if let Some(file) = &opts.cwd_file

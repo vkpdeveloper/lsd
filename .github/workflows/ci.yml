@@ -80,6 +80,16 @@ jobs:
           fi
           "$chrome" --headless --disable-gpu --no-first-run --user-data-dir="$RUNNER_TEMP/chrome" --screenshot="$RUNNER_TEMP/blank.png" about:blank
 
+      # On macOS, previews use WebKit, whose first start on a new machine
+      # takes about as long as a preview may (4 s), so that start happens
+      # here too. It is the same lsd the tests run, so nothing builds twice.
+      - name: Start WebKit once
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked
+          echo '<p>warm</p>' > "$RUNNER_TEMP/warm.html"
+          time target/debug/lsd --render-page "$RUNNER_TEMP/warm.html" "$RUNNER_TEMP/warm.png" 64 || true
+
       - run: cargo test --locked
 
       # lsd --uninstall runs uninstall.ps1 on the lsd that is running, which

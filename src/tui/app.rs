@@ -14,6 +14,7 @@ use ratatui::layout::Rect;
 use super::compress;
 use super::db;
 use super::extract::{self, Archives};
+use super::field::Field;
 use super::find::Finder;
 use super::fixes::Fixes;
 use super::git::Git;
@@ -103,7 +104,7 @@ pub enum Mode {
     /// Typing in the filter field.
     Filter,
     /// Typing a `:` command.
-    Command(String),
+    Command(Field),
     Rename(Rename),
     /// Waiting for y/n.
     Confirm(Confirm),
@@ -148,8 +149,7 @@ pub struct Visual {
 
 pub struct Rename {
     pub path: PathBuf,
-    pub text: Vec<char>,
-    pub cursor: usize,
+    pub field: Field,
 }
 
 /// Where renaming starts.
@@ -299,7 +299,7 @@ pub struct App {
     pub hidden: bool,
     /// Show the values in `.env` files, which are hidden at first.
     pub reveal: bool,
-    pub filter: String,
+    pub filter: Field,
     /// The last filter typed, for `n` and `N`.
     pub search: String,
     /// The letter of the last `f` jump, for `;` and `,`.
@@ -328,7 +328,7 @@ pub struct App {
     /// Lines of the `?` list scrolled off the top.
     pub help_top: usize,
     /// What the `?` list is narrowed to, and whether it's being typed.
-    pub help_search: String,
+    pub help_search: Field,
     pub help_typing: bool,
     pub preview: bool,
     /// The file whose text preview the wheel scrolled, and how many lines.
@@ -439,7 +439,7 @@ impl App {
             group_last: GroupBy::Kind,
             hidden,
             reveal: false,
-            filter: String::new(),
+            filter: Field::default(),
             search: String::new(),
             find: None,
             keys: Pending::default(),
@@ -458,7 +458,7 @@ impl App {
             error: None,
             status: None,
             help_top: 0,
-            help_search: String::new(),
+            help_search: Field::default(),
             help_typing: false,
             preview: true,
             text_top: (PathBuf::new(), 0),
@@ -977,7 +977,7 @@ impl App {
         self.cwd = path;
         super::here::arrived(self);
         self.sizes.leave();
-        self.filter.clear();
+        self.filter.set("");
         self.marks.clear();
         self.mode = Mode::Normal;
         self.error = None;
@@ -1081,9 +1081,10 @@ impl App {
     }
 
     pub(super) fn rebuild(&mut self) {
-        self.visible = match self.filter.strip_prefix('#') {
+        let filter = self.filter.value();
+        self.visible = match filter.strip_prefix('#') {
             Some(tag) => tags::visible(&mut self.tags, &self.list.entries, self.hidden, tag),
-            None => visible(&self.list.entries, self.hidden, &self.filter),
+            None => visible(&self.list.entries, self.hidden, filter),
         };
         let by = if self.shows_groups() {
             self.group
@@ -1200,17 +1201,25 @@ impl App {
     // View options
 
     pub fn set_filter(&mut self, text: String) {
+        let was = self.filter.value().to_string();
+        self.filter.set(&text);
+        self.narrow(&was);
+    }
+
+    /// Narrows the list to what the filter field says, which `was` held just
+    /// before, leaving the cursor where it is.
+    pub fn narrow(&mut self, was: &str) {
         let keep = self.current().map(|e| e.name.clone());
+        let text = self.filter.value();
         // `#name` filters by tag, which `n` can't look for.
         let by_tag = text.starts_with('#');
         if !text.is_empty() && !by_tag {
-            self.search.clone_from(&text);
+            self.search = text.to_string();
         }
         let needle = text.to_lowercase();
         // Typing more of the same text can only drop items, so the items
         // already shown are all there is to check.
-        let narrows = !by_tag && needle.contains(&self.filter.to_lowercase());
-        self.filter = text;
+        let narrows = !by_tag && needle.contains(&was.to_lowercase());
         if narrows {
             let entries = &self.list.entries;
             groups::retain(&mut self.visible, &mut self.groups, |i| {
@@ -1891,29 +1900,22 @@ impl App {
             return;
         }
         let Some(e) = self.current() else { return };
-        let mut text: Vec<char> = e.name.chars().collect();
+        let name = &e.name;
         // Folders and dotfiles have no extension.
-        let stem = match e.name.rfind('.') {
-            Some(dot) if dot > 0 && !e.is_dir => e.name[..dot].chars().count(),
-            _ => text.len(),
+        let stem = match name.rfind('.') {
+            Some(dot) if dot > 0 && !e.is_dir => dot,
+            _ => name.len(),
         };
-        let cursor = match at {
-            RenameAt::Extension => stem,
-            RenameAt::Start => 0,
-            RenameAt::End => text.len(),
-            RenameAt::NewStem => {
-                text.drain(..stem);
-                0
-            }
-            RenameAt::NewName => {
-                text.clear();
-                0
-            }
+        let field = match at {
+            RenameAt::Extension => Field::new(name).seeked(name[..stem].chars().count()),
+            RenameAt::Start => Field::new(name).seeked(0),
+            RenameAt::End => Field::new(name),
+            RenameAt::NewStem => Field::new(&name[stem..]).seeked(0),
+            RenameAt::NewName => Field::new(""),
         };
         self.mode = Mode::Rename(Rename {
             path: e.path.clone(),
-            text,
-            cursor,
+            field,
         });
     }
 
@@ -1921,8 +1923,7 @@ impl App {
         let Mode::Rename(r) = std::mem::replace(&mut self.mode, Mode::Normal) else {
             return;
         };
-        let name: String = r.text.iter().collect();
-        let name = name.trim();
+        let name = r.field.value().trim();
         let unchanged = r.path.file_name().is_some_and(|n| n == name);
         if name.is_empty() || unchanged {
             return;

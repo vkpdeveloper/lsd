@@ -20,6 +20,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Clear, Widget};
 
 use super::app;
+use super::field::Field;
 use super::theme::Theme;
 use super::ui::{centered, edit_line, fill, help, keys, keys_width, text, text_right};
 use crate::fmt;
@@ -63,59 +64,6 @@ struct Row {
 impl Row {
     fn cell(&self, c: usize) -> &str {
         self.cells.get(c).map_or("", String::as_str)
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Field {
-    pub(super) text: Vec<char>,
-    pub(super) cursor: usize,
-}
-
-impl Field {
-    pub(super) fn new(s: &str) -> Field {
-        let text: Vec<char> = s.chars().collect();
-        Field {
-            cursor: text.len(),
-            text,
-        }
-    }
-
-    pub(super) fn value(&self) -> String {
-        self.text.iter().collect()
-    }
-
-    pub(super) fn key(&mut self, k: KeyEvent) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        match k.code {
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(self.text.len()),
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.text.len(),
-            KeyCode::Char('a') if ctrl => self.cursor = 0,
-            KeyCode::Char('e') if ctrl => self.cursor = self.text.len(),
-            KeyCode::Char('u') if ctrl => {
-                self.text.drain(..self.cursor);
-                self.cursor = 0;
-            }
-            KeyCode::Char('w') if ctrl => {
-                let start = super::input::word_start(&self.text[..self.cursor]);
-                self.text.drain(start..self.cursor);
-                self.cursor = start;
-            }
-            KeyCode::Backspace if self.cursor > 0 => {
-                self.cursor -= 1;
-                self.text.remove(self.cursor);
-            }
-            KeyCode::Delete if self.cursor < self.text.len() => {
-                self.text.remove(self.cursor);
-            }
-            KeyCode::Char(c) if !ctrl => {
-                self.text.insert(self.cursor, c);
-                self.cursor += 1;
-            }
-            _ => {}
-        }
     }
 }
 
@@ -315,19 +263,21 @@ impl Table {
             Input::Search(field) => {
                 match k.code {
                     KeyCode::Enter => {
-                        self.query = field.value();
+                        self.query = field.value().to_string();
                         self.input = Input::None;
                         self.search(false, false);
                     }
                     KeyCode::Esc => self.input = Input::None,
-                    _ => field.key(k),
+                    _ => {
+                        field.key(k);
+                    }
                 }
                 return Outcome::Stay;
             }
             Input::Edit(field) => {
                 match k.code {
                     KeyCode::Enter | KeyCode::Tab => {
-                        let value = field.value();
+                        let value = field.value().to_string();
                         self.input = Input::None;
                         self.set(value);
                         if k.code == KeyCode::Tab && self.grid.col + 1 < self.cols {
@@ -336,7 +286,9 @@ impl Table {
                         }
                     }
                     KeyCode::Esc => self.input = Input::None,
-                    _ => field.key(k),
+                    _ => {
+                        field.key(k);
+                    }
                 }
                 return Outcome::Stay;
             }
@@ -802,12 +754,12 @@ impl Table {
                     width: field.width + 1,
                     ..field
                 };
-                edit_line(buf, field, &f.text, f.cursor, true, Style::new());
+                edit_line(buf, field, &f.chars(), f.at(), true, Style::new());
             }
             Input::Edit(f) => {
                 let style = th.accent.add_modifier(Modifier::BOLD);
                 let field = label(&self.header(self.grid.col), style, buf);
-                edit_line(buf, field, &f.text, f.cursor, true, Style::new());
+                edit_line(buf, field, &f.chars(), f.at(), true, Style::new());
             }
             Input::Leave => {
                 let ask = format!("Save changes to {}?", self.name);

@@ -9,8 +9,8 @@ use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Mode};
+use super::field::Field;
 use super::hints;
-use super::table::Field;
 use super::theme::Theme;
 use super::ui::{edit_line, fill, keys, text};
 use super::views::wrap;
@@ -59,7 +59,9 @@ pub fn key(app: &mut App, k: KeyEvent) {
                 let _ = tx.send(Msg::Sent(sent));
             });
         }
-        _ => p.field.key(k),
+        _ => {
+            p.field.key(k);
+        }
     }
 }
 
@@ -117,15 +119,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
         .render(rect, buf);
     let inner = rect.inner(Margin::new(2, 1));
     let field = Rect { height: 1, ..inner };
-    if p.field.text.is_empty() {
+    if p.field.is_empty() {
         let hint = "A bug, or something missing";
         text(buf, field.x, field.y, hint, field.width, th.faint);
     }
     edit_line(
         buf,
         field,
-        &p.field.text,
-        p.field.cursor,
+        &p.field.chars(),
+        p.field.at(),
         !p.sending,
         Style::new(),
     );

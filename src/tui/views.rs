@@ -214,7 +214,7 @@ pub fn icons(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         {
             // Like Finder, the field grows past the tile to fit a long name.
             // It is drawn last so the next tiles do not cover it.
-            let w = (edit_width(&r.text) + 3).clamp(label_w, inner.width);
+            let w = (edit_width(&r.field.chars()) + 3).clamp(label_w, inner.width);
             let x = (tile.x + tile.width / 2)
                 .saturating_sub(w / 2)
                 .clamp(inner.x, inner.right() - w);

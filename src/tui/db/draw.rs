@@ -650,11 +650,11 @@ impl Explorer {
                     width: field.width + 1,
                     ..field
                 };
-                edit_line(buf, field, &f.text, f.cursor, true, Style::new());
+                edit_line(buf, field, &f.chars(), f.at(), true, Style::new());
             }
             Input::Edit(f) => {
                 let field = label(&column, th.accent.add_modifier(Modifier::BOLD), buf);
-                edit_line(buf, field, &f.text, f.cursor, true, Style::new());
+                edit_line(buf, field, &f.chars(), f.at(), true, Style::new());
             }
             Input::Leave => {
                 let n: usize = self.edits.values().map(Edits::count).sum();

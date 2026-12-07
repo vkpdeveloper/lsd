@@ -10,6 +10,7 @@ mod compress;
 mod db;
 mod extract;
 mod feedback;
+mod field;
 mod find;
 mod fixes;
 mod git;

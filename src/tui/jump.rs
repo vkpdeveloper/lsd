@@ -13,10 +13,10 @@ use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Mode};
+use super::field::{Field, Outcome};
 use super::find::home_relative;
 use super::here::is_local_folder;
 use super::hints;
-use super::input::word_start;
 use super::theme::Theme;
 use super::ui::{centered, edit_line, fill, text, text_right};
 use crate::{fmt, zoxide};
@@ -34,7 +34,7 @@ const ROWS: usize = 14;
 pub struct Picker {
     /// Every folder zoxide gave, best first.
     folders: Vec<Choice>,
-    query: String,
+    query: Field,
     /// Indices into `folders` of those matching the query, best first.
     shown: Vec<usize>,
     /// Index into `shown`.
@@ -72,7 +72,7 @@ impl Picker {
         let shown = (0..folders.len()).collect();
         Picker {
             folders,
-            query: String::new(),
+            query: Field::default(),
             shown,
             sel: 0,
             top: 0,
@@ -82,7 +82,7 @@ impl Picker {
     }
 
     fn refilter(&mut self) {
-        let query = self.query.to_lowercase();
+        let query = self.query.value().to_lowercase();
         self.shown = (0..self.folders.len())
             .filter(|&i| matches(&self.folders[i].lower, &query))
             .collect();
@@ -184,25 +184,11 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('n') if ctrl => p.step(1),
         KeyCode::PageUp => p.step(-page),
         KeyCode::PageDown => p.step(page),
-        KeyCode::Backspace => {
-            if p.query.pop().is_some() {
+        _ => {
+            if p.query.key(k) == Outcome::Edited {
                 p.refilter();
             }
         }
-        KeyCode::Char('u') if ctrl => {
-            p.query.clear();
-            p.refilter();
-        }
-        KeyCode::Char('w') if ctrl => {
-            let chars: Vec<char> = p.query.chars().collect();
-            p.query = chars[..word_start(&chars)].iter().collect();
-            p.refilter();
-        }
-        KeyCode::Char(c) if !ctrl => {
-            p.query.push(c);
-            p.refilter();
-        }
-        _ => {}
     }
 }
 
@@ -262,8 +248,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let y = inner.y;
     text(buf, inner.x + 1, y, "›", 1, th.accent);
     let field = Rect::new(inner.x + 3, y, inner.width.saturating_sub(4), 1);
-    let chars: Vec<char> = p.query.chars().collect();
-    edit_line(buf, field, &chars, chars.len(), true, Style::new());
+    let chars = p.query.chars();
+    edit_line(buf, field, &chars, p.query.at(), true, Style::new());
     if chars.is_empty() {
         let room = field.width.saturating_sub(1);
         text(buf, field.x + 1, y, "Type to filter", room, th.faint);
@@ -354,17 +340,17 @@ mod tests {
         let mut p = picker(&["/work/lsd", "/Work/Notes", "/tmp/lsd-test", "/srv"]);
         assert_eq!(shown(&p).len(), 4);
         for c in "LSD".chars() {
-            p.query.push(c);
+            p.query.key(KeyEvent::from(KeyCode::Char(c)));
             p.refilter();
         }
         assert_eq!(shown(&p), ["/work/lsd", "/tmp/lsd-test"]);
         p.step(5);
         assert_eq!(p.selected(), Some(Path::new("/tmp/lsd-test")));
-        p.query = "work".into();
+        p.query.set("work");
         p.refilter();
         assert_eq!(shown(&p), ["/work/lsd", "/Work/Notes"]);
         assert_eq!(p.sel, 0, "a new query starts at the best match");
-        p.query = "nothing".into();
+        p.query.set("nothing");
         p.refilter();
         assert_eq!(p.selected(), None);
     }

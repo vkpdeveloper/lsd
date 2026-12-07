@@ -15,6 +15,7 @@ use ratatui::style::{self, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, describe_items};
+use super::field::{Field, Outcome};
 use super::find;
 use super::hints;
 use super::theme::Theme;
@@ -241,7 +242,7 @@ pub struct Screen {
     targets: Vec<PathBuf>,
     /// Every tag offered, by name.
     names: Vec<String>,
-    query: String,
+    query: Field,
     sel: usize,
     scroll: usize,
     /// Where the last frame drew it.
@@ -252,7 +253,7 @@ impl Screen {
     /// The tags the query matches, then the tag it would make when none
     /// has that name. Each with whether it is that new one.
     fn rows(&self) -> Vec<(&str, bool)> {
-        let name = self.query.trim();
+        let name = self.query.value().trim();
         let needle = name.to_lowercase();
         let mut rows: Vec<(&str, bool)> = self
             .names
@@ -292,7 +293,7 @@ pub fn open(app: &mut App, targets: Vec<PathBuf>) {
     app.mode = Mode::Tags(Screen {
         targets,
         names,
-        query: String::new(),
+        query: Field::default(),
         sel: 0,
         scroll: 0,
         frame: Rect::default(),
@@ -301,7 +302,6 @@ pub fn open(app: &mut App, targets: Vec<PathBuf>) {
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = k.modifiers.contains(KeyModifiers::ALT);
     let Mode::Tags(s) = &mut app.mode else {
         return;
     };
@@ -316,20 +316,13 @@ pub fn key(app: &mut App, k: KeyEvent) {
         // With a name being typed, a space is part of it.
         KeyCode::Char(' ') if s.query.is_empty() => pick(app),
         KeyCode::Tab => recolor(app),
-        KeyCode::Backspace => {
-            s.query.pop();
-            s.sel = 0;
-        }
-        KeyCode::Char('u') if ctrl => {
-            s.query.clear();
-            s.sel = 0;
-        }
         // Linux keeps a file's tags in one comma-separated list.
-        KeyCode::Char(c) if !ctrl && !alt && c != ',' => {
-            s.query.push(c);
-            s.sel = 0;
+        KeyCode::Char(',') if k.modifiers.is_empty() => {}
+        _ => {
+            if s.query.key(k) == Outcome::Edited {
+                s.sel = 0;
+            }
         }
-        _ => {}
     }
 }
 
@@ -378,7 +371,7 @@ fn pick(app: &mut App) {
             .names
             .partition_point(|n| n.to_lowercase() < name.to_lowercase());
         s.names.insert(at, name.clone());
-        s.query.clear();
+        s.query.set("");
         s.sel = at;
     }
     let targets = s.targets.clone();
@@ -402,8 +395,8 @@ fn pick(app: &mut App) {
     }
     store.reload();
     // A `#` filter shows tagged items, which may have changed.
-    if app.filter.starts_with('#') {
-        app.set_filter(app.filter.clone());
+    if app.filter.value().starts_with('#') {
+        app.set_filter(app.filter.value().to_string());
     }
     if let Some((path, err)) = failed {
         app.fail(format!(
@@ -470,8 +463,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     let y = inner.y;
     text(buf, inner.x + 1, y, "›", 1, th.accent);
     let field = Rect::new(inner.x + 3, y, inner.width - 4, 1);
-    let chars: Vec<char> = s.query.chars().collect();
-    edit_line(buf, field, &chars, chars.len(), true, Style::new());
+    let chars = s.query.chars();
+    edit_line(buf, field, &chars, s.query.at(), true, Style::new());
     if chars.is_empty() {
         text(
             buf,

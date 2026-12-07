@@ -397,9 +397,9 @@ fn filter_field(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
         text(buf, inner.x, inner.y, "Filter", inner.width, th.faint);
         return;
     }
-    let chars: Vec<char> = app.filter.chars().collect();
+    let chars = app.filter.chars();
     let style = if filtering { Style::new() } else { th.accent };
-    edit_line(buf, inner, &chars, chars.len(), filtering, style);
+    edit_line(buf, inner, &chars, app.filter.at(), filtering, style);
 }
 
 /// Favorites, Recent, Locations and Servers on the sidebar's surface. The place you
@@ -612,11 +612,11 @@ fn hints(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 app.hits.push((rect, Hit::Key(KeyCode::Char(c))));
             }
         }
-        Mode::Command(line) => {
+        Mode::Command(field) => {
             let x = text(buf, x, y, ":", 1, Style::new());
-            let chars: Vec<char> = line.chars().collect();
-            let field = Rect::new(x, y, (area.x + 2 + w).saturating_sub(x), 1);
-            edit_line(buf, field, &chars, chars.len(), true, Style::new());
+            let chars = field.chars();
+            let area = Rect::new(x, y, (area.x + 2 + w).saturating_sub(x), 1);
+            edit_line(buf, area, &chars, field.at(), true, Style::new());
         }
         Mode::Rename(_) => keys(buf, x, y, w, &[("Enter", "Rename"), ("Esc", "Cancel")], th),
         Mode::Extract(_) => extract::hints(buf, x, y, w, app, th),
@@ -811,5 +811,12 @@ pub fn rename_field(buf: &mut Buffer, area: Rect, r: &Rename, th: &Theme) {
         width: area.width.saturating_sub(2),
         ..area
     };
-    edit_line(buf, inner, &r.text, r.cursor, true, Style::new());
+    edit_line(
+        buf,
+        inner,
+        &r.field.chars(),
+        r.field.at(),
+        true,
+        Style::new(),
+    );
 }

@@ -248,7 +248,7 @@ impl Editor {
                 self.version += 1;
             }
             KeyCode::Char('w') if ctrl => {
-                let start = crate::tui::input::word_start(&self.lines[self.row][..self.col]);
+                let start = crate::tui::field::left_word(&self.lines[self.row], self.col);
                 if start == self.col && self.col == 0 {
                     self.backspace();
                 } else {
@@ -365,27 +365,11 @@ impl Editor {
     }
 
     fn word_left(&mut self) {
-        let line = &self.lines[self.row];
-        let mut c = self.col;
-        while c > 0 && !line[c - 1].is_alphanumeric() {
-            c -= 1;
-        }
-        while c > 0 && line[c - 1].is_alphanumeric() {
-            c -= 1;
-        }
-        self.col = c;
+        self.col = crate::tui::field::left_word(&self.lines[self.row], self.col);
     }
 
     fn word_right(&mut self) {
-        let line = &self.lines[self.row];
-        let mut c = self.col;
-        while c < line.len() && !line[c].is_alphanumeric() {
-            c += 1;
-        }
-        while c < line.len() && line[c].is_alphanumeric() {
-            c += 1;
-        }
-        self.col = c;
+        self.col = crate::tui::field::right_word(&self.lines[self.row], self.col);
     }
 
     /// Moves the cursor to a line and column on screen. A click ends visual mode.

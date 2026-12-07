@@ -15,6 +15,7 @@ use super::app::{self, Align, App, Hit, Mode, RenameAt, View};
 use super::compress;
 use super::extract;
 use super::feedback;
+use super::field::{self, Field};
 use super::find::{self, Kind, Scope};
 use super::fixes;
 use super::git;
@@ -298,7 +299,7 @@ fn help(app: &mut App, k: KeyEvent) {
         }
         // Esc takes back a search first.
         KeyCode::Esc if !app.help_search.is_empty() => {
-            app.help_search.clear();
+            app.help_search.set("");
             app.help_top = 0;
             return;
         }
@@ -310,8 +311,6 @@ fn help(app: &mut App, k: KeyEvent) {
 
 /// Typing a search in the `?` list, which narrows as it goes.
 fn help_search(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    let text = &mut app.help_search;
     match k.code {
         // Done typing, and the list stays narrowed.
         KeyCode::Enter => {
@@ -327,18 +326,16 @@ fn help_search(app: &mut App, k: KeyEvent) {
             return;
         }
         KeyCode::Esc => {
-            text.clear();
+            app.help_search.set("");
             app.help_typing = false;
         }
-        KeyCode::Backspace => {
-            if text.pop().is_none() {
-                app.help_typing = false;
+        // Backspace on nothing typed stops the typing.
+        KeyCode::Backspace if app.help_search.is_empty() => app.help_typing = false,
+        _ => {
+            if app.help_search.key(k) == field::Outcome::Ignored {
+                return;
             }
         }
-        KeyCode::Char('u') if ctrl => text.clear(),
-        KeyCode::Char('w') if ctrl => delete_word(text),
-        KeyCode::Char(c) if !ctrl => text.push(c),
-        _ => return,
     }
     app.help_top = 0;
 }
@@ -346,7 +343,7 @@ fn help_search(app: &mut App, k: KeyEvent) {
 fn close_help(app: &mut App) {
     app.mode = Mode::Normal;
     app.help_top = 0;
-    app.help_search.clear();
+    app.help_search.set("");
     app.help_typing = false;
 }
 
@@ -724,7 +721,7 @@ fn run(app: &mut App, action: Action, count: Option<usize>) {
         A::FindFiles => find::open(app, Scope::Project, Kind::Files),
         A::SearchText => find::open(app, Scope::Project, Kind::Text),
         A::FindHome => find::open(app, Scope::Home, Kind::Files),
-        A::CommandLine => app.mode = Mode::Command(String::new()),
+        A::CommandLine => app.mode = Mode::Command(Field::new("")),
         A::Settings => settings::open(app),
         A::Clear => {
             if !app.filter.is_empty() {
@@ -851,54 +848,26 @@ fn ex(app: &mut App, line: &str) {
     }
 }
 
-/// Where the word before the end of `text` starts, for Ctrl-w: spaces, then
-/// a run of letters and digits or a run of other characters.
-pub(super) fn word_start(text: &[char]) -> usize {
-    let mut i = text.len();
-    while i > 0 && text[i - 1].is_whitespace() {
-        i -= 1;
-    }
-    let Some(word) = text[..i].last().map(|c| c.is_alphanumeric()) else {
-        return 0;
-    };
-    while i > 0 && !text[i - 1].is_whitespace() && text[i - 1].is_alphanumeric() == word {
-        i -= 1;
-    }
-    i
-}
-
-/// Ctrl-w at the end of a one-line field.
-fn delete_word(text: &mut String) {
-    let chars: Vec<char> = text.chars().collect();
-    *text = chars[..word_start(&chars)].iter().collect();
-}
-
 fn command_line(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    let Mode::Command(text) = &mut app.mode else {
+    let Mode::Command(field) = &mut app.mode else {
         return;
     };
     match k.code {
         KeyCode::Esc => app.mode = Mode::Normal,
         KeyCode::Enter => {
-            let line = std::mem::take(text);
+            let line = field.value().trim().to_string();
             app.mode = Mode::Normal;
-            ex(app, line.trim());
+            ex(app, &line);
         }
-        KeyCode::Backspace => {
-            if text.pop().is_none() {
-                app.mode = Mode::Normal;
-            }
+        // Backspace on nothing typed closes the line.
+        KeyCode::Backspace if field.is_empty() => app.mode = Mode::Normal,
+        _ => {
+            field.key(k);
         }
-        KeyCode::Char('u') if ctrl => text.clear(),
-        KeyCode::Char('w') if ctrl => delete_word(text),
-        KeyCode::Char(c) if !ctrl => text.push(c),
-        _ => {}
     }
 }
 
 fn filter(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     match k.code {
         KeyCode::Esc => {
             app.mode = Mode::Normal;
@@ -916,30 +885,18 @@ fn filter(app: &mut App, k: KeyEvent) {
         }
         KeyCode::Up => app.move_by(-1),
         KeyCode::Down => app.move_by(1),
-        KeyCode::Backspace => {
-            let mut text = app.filter.clone();
-            if text.pop().is_none() {
-                app.mode = Mode::Normal;
+        // Backspace on nothing typed leaves the filter.
+        KeyCode::Backspace if app.filter.is_empty() => app.mode = Mode::Normal,
+        _ => {
+            let was = app.filter.value().to_string();
+            if app.filter.key(k) == field::Outcome::Edited {
+                app.narrow(&was);
             }
-            app.set_filter(text);
         }
-        KeyCode::Char('u') if ctrl => app.set_filter(String::new()),
-        KeyCode::Char('w') if ctrl => {
-            let mut text = app.filter.clone();
-            delete_word(&mut text);
-            app.set_filter(text);
-        }
-        KeyCode::Char(c) if !ctrl => {
-            let mut text = app.filter.clone();
-            text.push(c);
-            app.set_filter(text);
-        }
-        _ => {}
     }
 }
 
 fn rename(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     match k.code {
         KeyCode::Enter => {
             app.commit_rename();
@@ -949,41 +906,14 @@ fn rename(app: &mut App, k: KeyEvent) {
             app.mode = Mode::Normal;
             return;
         }
+        // A slash would make a path, not a name.
+        KeyCode::Char('/') if k.modifiers.is_empty() => return,
         _ => {}
     }
     let Mode::Rename(r) = &mut app.mode else {
         return;
     };
-    match k.code {
-        KeyCode::Left => r.cursor = r.cursor.saturating_sub(1),
-        KeyCode::Right => r.cursor = (r.cursor + 1).min(r.text.len()),
-        KeyCode::Home => r.cursor = 0,
-        KeyCode::End => r.cursor = r.text.len(),
-        KeyCode::Char('a') if ctrl => r.cursor = 0,
-        KeyCode::Char('e') if ctrl => r.cursor = r.text.len(),
-        KeyCode::Char('u') if ctrl => {
-            r.text.drain(..r.cursor);
-            r.cursor = 0;
-        }
-        KeyCode::Char('w') if ctrl => {
-            let start = word_start(&r.text[..r.cursor]);
-            r.text.drain(start..r.cursor);
-            r.cursor = start;
-        }
-        KeyCode::Backspace if r.cursor > 0 => {
-            r.cursor -= 1;
-            r.text.remove(r.cursor);
-        }
-        KeyCode::Delete if r.cursor < r.text.len() => {
-            r.text.remove(r.cursor);
-        }
-        // A slash would make a path, not a name.
-        KeyCode::Char(c) if !ctrl && c != '/' => {
-            r.text.insert(r.cursor, c);
-            r.cursor += 1;
-        }
-        _ => {}
-    }
+    r.field.key(k);
 }
 
 fn quick_look(app: &mut App, k: KeyEvent) {
@@ -1287,7 +1217,8 @@ mod tests {
         app
     }
 
-    /// Types keys: plain characters, or `<Esc>`, `<CR>`, `<PageDown>`, `<C-x>`.
+    /// Types keys: plain characters, or `<Esc>`, `<CR>`, `<PageDown>`,
+    /// `<C-x>`, `<A-Left>`.
     fn press(app: &mut App, keys: &str) {
         let mut rest = keys;
         while let Some(c) = rest.chars().next() {
@@ -1298,8 +1229,21 @@ mod tests {
                         "CR" => (KeyCode::Enter, KeyModifiers::NONE),
                         "PageDown" => (KeyCode::PageDown, KeyModifiers::NONE),
                         name => {
-                            let c = name.strip_prefix("C-").and_then(|n| n.chars().next());
-                            (KeyCode::Char(c.unwrap()), KeyModifiers::CONTROL)
+                            let (mods, name) = match name.split_once('-') {
+                                Some(("C", rest)) => (KeyModifiers::CONTROL, rest),
+                                Some(("A", rest)) => (KeyModifiers::ALT, rest),
+                                _ => (KeyModifiers::NONE, name),
+                            };
+                            let code = match name {
+                                "Left" => KeyCode::Left,
+                                "Right" => KeyCode::Right,
+                                "Home" => KeyCode::Home,
+                                "End" => KeyCode::End,
+                                "Backspace" => KeyCode::Backspace,
+                                "Delete" => KeyCode::Delete,
+                                c => KeyCode::Char(c.chars().next().unwrap()),
+                            };
+                            (code, mods)
                         }
                     };
                     (code, mods, end + 1)
@@ -1471,11 +1415,50 @@ mod tests {
         );
     }
 
+    /// What the field being typed in holds, and where its cursor is.
+    fn typed_field(app: &App) -> (String, usize) {
+        match &app.mode {
+            Mode::Filter => (app.filter.value().to_string(), app.filter.at()),
+            Mode::Rename(r) => (r.field.value().to_string(), r.field.at()),
+            _ => panic!("not typing in a field"),
+        }
+    }
+
+    #[test]
+    fn option_arrows_cross_a_word_and_type_nothing() {
+        // Terminal.app, iTerm2 and Ghostty, with Option as Meta, send
+        // Option-Left as ESC b, which crossterm reports as Alt-b. A terminal
+        // speaking the kitty protocol sends Left with Alt. Both cross a word.
+        let mut app = app(&["notes one.txt"]);
+        press(&mut app, "r");
+        assert_eq!(typed_field(&app), ("notes one.txt".into(), 9));
+        press(&mut app, "<A-b>");
+        assert_eq!(typed_field(&app), ("notes one.txt".into(), 6));
+        press(&mut app, "<A-Left>");
+        assert_eq!(typed_field(&app), ("notes one.txt".into(), 0));
+        press(&mut app, "<C-Right>");
+        assert_eq!(typed_field(&app), ("notes one.txt".into(), 5));
+        press(&mut app, "<A-Right>");
+        assert_eq!(typed_field(&app), ("notes one.txt".into(), 9));
+        press(&mut app, "<A-Backspace>");
+        assert_eq!(typed_field(&app), ("notes .txt".into(), 6));
+
+        // The same in the filter, which could only append before.
+        press(&mut app, "<Esc>/ab");
+        assert_eq!(typed_field(&app), ("ab".into(), 2));
+        press(&mut app, "<A-Left><C-Left>");
+        assert_eq!(typed_field(&app), ("ab".into(), 0));
+        press(&mut app, "<A-Right><A-f>");
+        assert_eq!(typed_field(&app), ("ab".into(), 2));
+        press(&mut app, "x");
+        assert_eq!(typed_field(&app), ("abx".into(), 3));
+    }
+
     #[test]
     fn rename_variants() {
         let mut app = app(&["notes.txt"]);
         let field = |app: &App| match &app.mode {
-            Mode::Rename(r) => (r.text.iter().collect::<String>(), r.cursor),
+            Mode::Rename(r) => (r.field.value().to_string(), r.field.at()),
             _ => panic!("not renaming"),
         };
         for (keys, text, cursor) in [
@@ -1596,11 +1579,15 @@ mod tests {
 
     #[test]
     fn ctrl_w_deletes_a_word() {
-        let start = |s: &str| word_start(&s.chars().collect::<Vec<_>>());
+        let start = |s: &str| {
+            crate::tui::field::left_word(&s.chars().collect::<Vec<_>>(), s.chars().count())
+        };
         assert_eq!(start("my notes"), 3);
         assert_eq!(start("my notes  "), 3);
         assert_eq!(start("report-2026"), 7);
-        assert_eq!(start("a.."), 1);
+        // Punctuation is crossed with the word it follows, as in a text field
+        // everywhere else.
+        assert_eq!(start("a.."), 0);
         assert_eq!(start(""), 0);
     }
 

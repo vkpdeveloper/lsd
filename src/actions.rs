@@ -36,7 +36,7 @@ use crate::fsops::{self, Progress, Size};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub name: Option<String>,
-    /// Patterns the names must match, like `*.heic`, in lowercase.
+    /// Patterns the names must match, like `*.heic`.
     pub files: Option<Vec<String>>,
     pub takes: Option<Takes>,
     pub count: Option<Count>,
@@ -78,7 +78,7 @@ impl Settings {
             "name" => return Err("name needs a value".into()),
             "files" => {
                 let patterns = value.split([' ', ',']).filter(|p| !p.is_empty());
-                self.files = Some(patterns.map(str::to_lowercase).collect());
+                self.files = Some(patterns.map(str::to_owned).collect());
             }
             "takes" => {
                 self.takes = Some(match value {
@@ -225,7 +225,7 @@ impl Action {
                     Takes::Both => true,
                 };
                 let name = path.file_name().unwrap_or_default();
-                let name = name.to_string_lossy().to_lowercase();
+                let name = name.to_string_lossy();
                 kind && (self.files.is_empty() || self.files.iter().any(|p| glob(p, &name)))
             })
     }
@@ -279,21 +279,23 @@ fn name_of(file: &str) -> String {
     }
 }
 
-/// Whether `name` matches `pattern`, where `*` is any run of characters and
-/// `?` any one.
-fn glob(pattern: &str, name: &str) -> bool {
+/// Match without regard to case. Only lowercase literals, since one
+/// character can expand to several and `?` must consume exactly one.
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     // The usual walk, going back to the last `*` on a miss.
     let (mut pi, mut ni) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+        if pi < p.len() && p[pi] == '*' {
             star = Some((pi, ni));
             pi += 1;
+        } else if pi < p.len()
+            && (p[pi] == '?' || p[pi] == n[ni] || p[pi].to_lowercase().eq(n[ni].to_lowercase()))
+        {
+            pi += 1;
+            ni += 1;
         } else if let Some((sp, sn)) = star {
             pi = sp + 1;
             ni = sn + 1;
@@ -584,7 +586,7 @@ mod tests {
              # name: not this\n",
         );
         assert_eq!(s.name.as_deref(), Some("Convert to PNG"));
-        assert_eq!(s.files, Some(vec!["*.heic".into(), "*.heif".into()]));
+        assert_eq!(s.files, Some(vec!["*.HEIC".into(), "*.heif".into()]));
         assert_eq!(
             (s.run, s.each, s.count),
             (Some(Run::Background), Some(true), None)
@@ -632,6 +634,7 @@ mod tests {
     #[test]
     fn glob_matches_like_a_shell() {
         assert!(glob("*.tar.gz", "a.b.tar.gz"));
+        assert!(glob("*.rs", "*foo.rs"));
         assert!(glob("img_????.jpg", "img_0042.jpg"));
         assert!(glob("*", ""));
         assert!(!glob("*.jpg", "a.jpeg"));

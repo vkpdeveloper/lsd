@@ -21,6 +21,7 @@ use super::ui::{
     Ctx, centered, fill, glyph, glyph_in, keys_at, keys_width, rename_field, text, text_right,
 };
 use super::work::{Listing, Lookup, PRIO_PREVIEW, PRIO_VISIBLE};
+use crate::config::{ColorRows, ColorRules};
 use crate::doc::Line;
 use crate::entry::{Entry, SortKey};
 use crate::fmt;
@@ -103,6 +104,32 @@ fn icon_style(e: &Entry, icons: Icons, th: &Theme) -> Style {
         _ => return Style::new(),
     };
     Style::new().fg(color)
+}
+
+/// Name and metadata in List and Columns. A selection (including the
+/// enclosing folder in Columns) and git dimming take precedence.
+fn row_styles(
+    th: &Theme,
+    mode: ColorRows,
+    colors: &ColorRules,
+    e: &Entry,
+    highlight: Option<Style>,
+    dim: bool,
+) -> (Style, Style) {
+    if let Some(style) = highlight {
+        return (style.patch(BOLD), style);
+    }
+    if dim {
+        return (th.dim, th.dim);
+    }
+    if mode != ColorRows::None
+        && let Some(color) = th.file_color(e, colors)
+    {
+        let name = Style::new().fg(color);
+        let details = if mode == ColorRows::Row { name } else { th.dim };
+        return (name, details);
+    }
+    (Style::new(), th.dim)
 }
 
 /// What an empty listing says: still loading, nothing matches the filter, or
@@ -481,7 +508,15 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             Style::new()
         };
         fill(buf, row, surface);
-        let dim = if selected { th.sel } else { th.dim };
+        let look = git::look(cx.git.as_deref(), &e.path);
+        let (name_style, details) = row_styles(
+            th,
+            app.prefs.color_rows,
+            &app.colors,
+            e,
+            selected.then_some(th.sel),
+            look.dim,
+        );
         let y = row.y;
         gutter(buf, area.x, y, selected, dots.get(&e.path), th);
         let bg = Theme::bg_of(surface);
@@ -492,21 +527,13 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 rename_field(buf, Rect::new(x0 - 1, y, cols.name + 2, 1), rn, th);
             }
             _ => {
-                let look = git::look(cx.git.as_deref(), &e.path);
                 let tagged = app.tags.dots(&e.path);
                 let room = cols
                     .name
                     .saturating_sub(if look.badge.is_some() { 2 } else { 0 })
                     .saturating_sub(tags_width(&tagged));
                 let name = fmt::ellipsize_middle(&e.name, room as usize);
-                let style = if selected {
-                    th.sel.patch(BOLD)
-                } else if look.dim {
-                    th.dim
-                } else {
-                    Style::new()
-                };
-                let mut end = text(buf, x0, y, &name, room, style);
+                let mut end = text(buf, x0, y, &name, room, name_style);
                 if let Some((badge, style)) = look.badge {
                     end = text(buf, end + 1, y, badge, 1, style);
                 }
@@ -516,7 +543,7 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
         }
         if cols.date > 0 {
             let date = e.modified.map(fmt::date).unwrap_or_else(|| "--".into());
-            text(buf, date_x, y, &date, cols.date, dim);
+            text(buf, date_x, y, &date, cols.date, details);
         }
         if cols.size > 0 {
             let size = match (e.is_dir, app.sizes.get(e)) {
@@ -524,11 +551,11 @@ pub fn list(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
                 (true, Some(total)) => fmt::size(total.bytes),
                 (true, None) => "--".into(),
             };
-            text_right(buf, size_x + cols.size, y, &size, dim);
+            text_right(buf, size_x + cols.size, y, &size, details);
         }
         if cols.kind > 0 {
             let kind = fmt::ellipsize_end(&meta::kind(e), cols.kind as usize);
-            text(buf, kind_x, y, &kind, cols.kind, dim);
+            text(buf, kind_x, y, &kind, cols.kind, details);
         }
         app.hits.push((row, Hit::Item(i)));
     }
@@ -618,7 +645,7 @@ pub fn columns(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
             ..row
         };
         let tagged = app.tags.dots(&e.path);
-        column_row(buf, cx, item, e, style, &tagged);
+        column_row(buf, cx, item, e, style, &tagged, app);
         if let Mode::Rename(rn) = &app.mode
             && rn.path == e.path
         {
@@ -697,7 +724,7 @@ fn column(
             Style::new()
         };
         let tagged = app.tags.dots(&e.path);
-        column_row(buf, cx, row, e, s, &tagged);
+        column_row(buf, cx, row, e, s, &tagged, app);
         app.hits.push((row, Hit::Reveal(e.path.clone())));
     }
     rows().next().is_some()
@@ -713,6 +740,7 @@ fn column_row(
     e: &Entry,
     style: Style,
     tagged: &[crate::tags::Color],
+    app: &App,
 ) {
     let th = cx.th;
     fill(buf, row, style);
@@ -724,13 +752,14 @@ fn column_row(
     let badge_w = if look.badge.is_some() { 2 } else { 0 };
     let name_w = row.width.saturating_sub(7 + badge_w + tags_width(tagged));
     let name = fmt::ellipsize_middle(&e.name, name_w as usize);
-    let name_style = if highlighted {
-        style.patch(BOLD)
-    } else if look.dim {
-        th.dim
-    } else {
-        Style::new()
-    };
+    let (name_style, _) = row_styles(
+        th,
+        app.prefs.color_rows,
+        &app.colors,
+        e,
+        highlighted.then_some(style),
+        look.dim,
+    );
     let mut end = text(buf, row.x + 4, row.y, &name, name_w, name_style);
     if let Some((badge, badge_style)) = look.badge {
         end = text(buf, end + 1, row.y, badge, 1, badge_style);
@@ -1429,6 +1458,28 @@ pub fn quick_look(buf: &mut Buffer, area: Rect, app: &mut App, e: &Entry, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_colors_respect_the_mode_selection_and_git() {
+        let th = Theme::detect(None, true);
+        let file = Entry {
+            name: "photo.jpg".into(),
+            ..Entry::default()
+        };
+        let rules = crate::config::parse(None, "[colors]\nimage = \"green\"\n").colors;
+        let styles = |mode, highlight, dim| row_styles(&th, mode, &rules, &file, highlight, dim);
+        let green = Style::new().fg(Color::Green);
+        assert_eq!(styles(ColorRows::None, None, false), (Style::new(), th.dim));
+        assert_eq!(styles(ColorRows::Name, None, false), (green, th.dim));
+        assert_eq!(styles(ColorRows::Row, None, false), (green, green));
+        assert_eq!(styles(ColorRows::Row, None, true), (th.dim, th.dim));
+        for highlight in [th.sel, th.soft] {
+            assert_eq!(
+                styles(ColorRows::Row, Some(highlight), true),
+                (highlight.patch(BOLD), highlight)
+            );
+        }
+    }
 
     #[test]
     fn grid_spreads_tiles_across_the_width() {

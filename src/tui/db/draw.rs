@@ -359,21 +359,7 @@ impl Explorer {
                 query: &self.query,
             };
             if self.focus != Focus::Grid {
-                // Only the focused pane shows the selection's accent.
-                let dim = Theme {
-                    chrome: th.chrome,
-                    soft: th.soft,
-                    stripe: th.stripe,
-                    sel: th.soft,
-                    accent: th.accent,
-                    dim: th.dim,
-                    faint: th.faint,
-                    error: th.error,
-                    add: th.add,
-                    del: th.del,
-                    parts: th.parts,
-                };
-                g.draw(buf, area, &dim, &shown, v.sort);
+                g.draw(buf, area, &th.unfocused(), &shown, v.sort);
             } else {
                 g.draw(buf, area, th, &shown, v.sort);
             }

@@ -7,6 +7,9 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::config::ColorRules;
+use crate::entry::Entry;
+use crate::glyph::{self, Class};
 use crate::halfblock;
 use crate::term::{Colors, Rgb};
 
@@ -32,6 +35,8 @@ pub struct Theme {
     pub del: Style,
     /// What fills the disk, one color per `df::Category`, in its order.
     pub parts: [Color; 9],
+    files: [(Class, Color); 8],
+    truecolor: bool,
 }
 
 /// The colors of what fills the disk: apps, developer, photos, movies,
@@ -56,7 +61,7 @@ impl Theme {
     /// terminal did not say.
     pub fn detect(colors: Option<Colors>, truecolor: bool) -> Theme {
         let Some(c) = colors else {
-            return Theme::plain();
+            return Theme::plain(truecolor);
         };
         let rgb = |v: Rgb| {
             if truecolor {
@@ -71,7 +76,7 @@ impl Theme {
             rgb(blend(c.bg, color, amount))
         };
         let cursor = c.cursor.filter(|&cursor| is_accent(cursor, c.bg));
-        let accent = cursor.or(c.blue).unwrap_or(BLUE);
+        let accent = cursor.or(c.palette[3]).unwrap_or(BLUE);
         // A little of the text color makes a surface show on pure black or
         // white, and a little of the accent tints it to match the theme.
         let surface = |amount: f32| rgb(blend(c.mix(amount), accent, amount * 0.6));
@@ -93,10 +98,12 @@ impl Theme {
             add: Style::new().bg(wash((63, 185, 80))),
             del: Style::new().bg(wash((248, 81, 73))),
             parts: PARTS.map(rgb),
+            files: file_colors(c, truecolor),
+            truecolor,
         }
     }
 
-    fn plain() -> Theme {
+    fn plain(truecolor: bool) -> Theme {
         Theme {
             chrome: Style::new(),
             soft: Style::new().add_modifier(Modifier::BOLD),
@@ -111,6 +118,17 @@ impl Theme {
             error: Style::new().fg(Color::Red),
             add: Style::new().fg(Color::Green),
             del: Style::new().fg(Color::Red),
+            files: [
+                (Class::Folder, Color::Blue),
+                (Class::App, Color::Green),
+                (Class::Image, Color::Magenta),
+                (Class::Video, Color::LightMagenta),
+                (Class::Audio, Color::Cyan),
+                (Class::Pdf, Color::LightRed),
+                (Class::Archive, Color::Red),
+                (Class::Code, Color::Yellow),
+            ],
+            truecolor,
             parts: [
                 Color::Blue,
                 Color::Green,
@@ -125,10 +143,100 @@ impl Theme {
         }
     }
 
+    /// An explicit color is the user's choice, even at low contrast.
+    pub fn file_color(&self, entry: &Entry, rules: &ColorRules) -> Option<Color> {
+        let class = glyph::class(entry);
+        match rules.get(class, &entry.name) {
+            Some(Color::Reset) => None,
+            Some(Color::Rgb(r, g, b)) if !self.truecolor => {
+                Some(Color::Indexed(halfblock::ansi256((r, g, b))))
+            }
+            Some(color) => Some(color),
+            None => self
+                .files
+                .iter()
+                .find(|(k, _)| *k == class)
+                .map(|&(_, c)| c),
+        }
+    }
+
+    /// Only the focused pane shows the selection's accent.
+    pub fn unfocused(&self) -> Theme {
+        Theme {
+            sel: self.soft,
+            ..*self
+        }
+    }
+
     /// Background color of a style, for pictures drawn on a surface.
     pub fn bg_of(style: Style) -> Color {
         style.bg.unwrap_or(Color::Reset)
     }
+}
+
+/// Use the terminal's hues wherever available. Mix two more for video and
+/// PDF. Plain text and unrecognized files keep the regular foreground.
+fn file_colors(c: Colors, truecolor: bool) -> [(Class, Color); 8] {
+    let [red, green, yellow, blue, magenta, cyan] = c.palette;
+    let red = red.unwrap_or((230, 85, 80));
+    let green = green.unwrap_or((76, 195, 120));
+    let yellow = yellow.unwrap_or((240, 190, 60));
+    let blue = blue.unwrap_or(BLUE);
+    let magenta = magenta.unwrap_or((235, 110, 170));
+    let cyan = cyan.unwrap_or((70, 190, 210));
+
+    let mut stripe = c.mix(0.025);
+    if !truecolor {
+        stripe = halfblock::indexed_rgb(halfblock::ansi256(stripe));
+    }
+    let readable = |rgb| contrast(rgb, c.bg) >= 4.5 && contrast(rgb, stripe) >= 4.5;
+
+    // Rounding each shade independently can turn it gray, erase contrast
+    // or give two types the same color. Pick from the readable colors once
+    // per theme, removing each one as it is used.
+    let mut available = Vec::new();
+    if !truecolor {
+        for index in 16..232 {
+            let rgb @ (r, g, b) = halfblock::indexed_rgb(index);
+            if (r != g || g != b) && readable(rgb) {
+                available.push((index, rgb));
+            }
+        }
+    }
+    let pole = if c.is_dark() {
+        (255, 255, 255)
+    } else {
+        (0, 0, 0)
+    };
+    let mut ink = |base| {
+        let Some(target) = (0..=20)
+            .map(|step| blend(base, pole, step as f32 / 20.0))
+            .find(|&rgb| readable(rgb))
+        else {
+            return Color::Reset;
+        };
+        if truecolor {
+            return Color::Rgb(target.0, target.1, target.2);
+        }
+        match available
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (_, rgb))| halfblock::distance(target, *rgb))
+        {
+            Some((i, _)) => Color::Indexed(available.swap_remove(i).0),
+            None => Color::Reset,
+        }
+    };
+    [
+        (Class::Folder, ink(blue)),
+        (Class::App, ink(green)),
+        (Class::Image, ink(magenta)),
+        (Class::Audio, ink(cyan)),
+        (Class::Archive, ink(red)),
+        (Class::Code, ink(yellow)),
+        (Class::Video, ink(blend(blue, magenta, 0.5))),
+        (Class::Pdf, ink(blend(red, yellow, 0.5))),
+    ]
 }
 
 /// Whether the cursor color `rgb` can be the accent: colorful, since cursors
@@ -184,6 +292,80 @@ mod tests {
     }
 
     #[test]
+    fn file_colors_keep_readable_hues_and_correct_low_contrast() {
+        for (fg, bg) in [
+            ((205, 214, 244), (30, 30, 46)),
+            ((40, 40, 40), (255, 255, 255)),
+        ] {
+            let mut palette = [None; 6];
+            palette[0] = Some(bg);
+            palette[3] = Some(fg);
+            let c = Colors {
+                fg,
+                bg,
+                cursor: None,
+                palette,
+            };
+            let th = Theme::detect(Some(c), true);
+            for (class, color) in th.files {
+                let ink = rgb(Some(color));
+                if class == Class::Folder {
+                    assert_eq!(ink, fg);
+                }
+                assert!(contrast(ink, bg) >= 4.5, "{class:?}");
+                assert!(contrast(ink, rgb(th.stripe.bg)) >= 4.5, "{class:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_file_colors_stay_distinct_and_readable_after_rounding() {
+        let c = Colors {
+            fg: (52, 52, 52),
+            bg: (250, 250, 250),
+            cursor: None,
+            palette: [
+                None,
+                Some((99, 180, 101)),
+                Some((232, 174, 41)),
+                None,
+                None,
+                None,
+            ],
+        };
+        let th = Theme::detect(Some(c), false);
+        let stripe = halfblock::indexed_rgb(halfblock::ansi256(c.mix(0.025)));
+        let mut seen = std::collections::HashSet::new();
+        for (class, color) in th.files {
+            let Color::Indexed(index) = color else {
+                panic!("{class:?}")
+            };
+            let rgb @ (r, g, b) = halfblock::indexed_rgb(index);
+            assert!(seen.insert(index) && (r != g || g != b), "{class:?}");
+            assert!(contrast(rgb, c.bg) >= 4.5 && contrast(rgb, stripe) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn custom_file_colors_work_without_theme_replies() {
+        let rules = crate::config::parse(None, "[colors]\ncode = \"#ff0000\"\n").colors;
+        let file = Entry {
+            name: "app.rs".into(),
+            ..Entry::default()
+        };
+        let th = Theme::detect(None, false);
+        assert_eq!(
+            th.file_color(&file, &ColorRules::default()),
+            Some(Color::Yellow)
+        );
+        assert_eq!(th.file_color(&file, &rules), Some(Color::Indexed(196)));
+        assert_eq!(
+            Theme::detect(None, true).file_color(&file, &rules),
+            Some(Color::Rgb(255, 0, 0))
+        );
+    }
+
+    #[test]
     fn selection_keeps_text_readable() {
         let themes = [
             ((205, 214, 244), (30, 30, 46)),
@@ -204,7 +386,7 @@ mod tests {
                     fg,
                     bg,
                     cursor,
-                    blue,
+                    palette: [None, None, None, blue, None, None],
                 };
                 let sel = rgb(Theme::detect(Some(colors), true).sel.bg);
                 assert!(contrast(sel, fg) >= 4.5, "{colors:?}");
@@ -219,7 +401,7 @@ mod tests {
                 fg: (237, 237, 237),
                 bg: (0, 0, 0),
                 cursor,
-                blue: Some((82, 168, 255)),
+                palette: [None, None, None, Some((82, 168, 255)), None, None],
             };
             Theme::detect(Some(colors), true).accent.fg
         };
@@ -245,7 +427,7 @@ mod tests {
                 fg,
                 bg,
                 cursor: None,
-                blue: None,
+                palette: [None; 6],
             };
             let t = Theme::detect(Some(colors), true);
             let (chrome, soft) = (rgb(t.chrome.bg), rgb(t.soft.bg));

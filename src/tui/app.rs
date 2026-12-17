@@ -391,6 +391,7 @@ pub struct App {
     pub keymap: Keymap,
     /// The settings in the config file, which the browser starts with.
     pub prefs: Prefs,
+    pub colors: config::ColorRules,
     pub config: config::File,
     pub icons: Icons,
     /// The format Compress starts in: the one picked last.
@@ -497,6 +498,7 @@ impl App {
             tabs: Tabs::default(),
             keymap: Keymap::default(),
             prefs: Prefs::default(),
+            colors: config::ColorRules::default(),
             config: config::File::default(),
             icons: Icons::Emoji,
             archive_format: archive::Kind::Zip,

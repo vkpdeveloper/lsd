@@ -88,7 +88,6 @@ pub fn ansi256((r, g, b): Rgb) -> u8 {
             (v - 35) / 40
         }
     };
-    let cube_val = |i: u8| if i == 0 { 0 } else { 55 + i * 40 };
     let (ri, gi, bi) = (level(r), level(g), level(b));
     let cube = 16 + 36 * ri + 6 * gi + bi;
     let avg = (r as u16 + g as u16 + b as u16) / 3;
@@ -97,16 +96,29 @@ pub fn ansi256((r, g, b): Rgb) -> u8 {
     } else {
         avg.saturating_sub(3) / 10
     } as u8;
-    let gray_v = 8 + 10 * gray_i;
-    let dist = |(x, y, z): Rgb| {
-        let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
-        d(x, r) + d(y, g) + d(z, b)
-    };
-    if dist((gray_v, gray_v, gray_v)) < dist((cube_val(ri), cube_val(gi), cube_val(bi))) {
-        232 + gray_i
+    let gray = 232 + gray_i;
+    let rgb = (r, g, b);
+    if distance(rgb, indexed_rgb(gray)) < distance(rgb, indexed_rgb(cube)) {
+        gray
     } else {
         cube
     }
+}
+
+/// The fixed part of the xterm palette, indices 16 through 255.
+pub fn indexed_rgb(index: u8) -> Rgb {
+    if index >= 232 {
+        let v = 8 + 10 * (index - 232);
+        return (v, v, v);
+    }
+    let i = index - 16;
+    let level = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
+    (level(i / 36), level(i / 6 % 6), level(i % 6))
+}
+
+pub fn distance((r, g, b): Rgb, (x, y, z): Rgb) -> i32 {
+    let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
+    d(x, r) + d(y, g) + d(z, b)
 }
 
 #[cfg(test)]

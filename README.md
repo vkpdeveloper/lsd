@@ -289,6 +289,7 @@ n = "unbind"
 | `sidebar` | `true` `false` | `true` |
 | `mouse` | `true` `false` | `true` |
 | `icons` | `emoji` `nerd` `none` | `emoji` |
+| [`color-rows`](#file-colors) | `none` `name` `row` | `name` |
 | `usage-stats` | `true` `false` | `true`, see [Feedback](#feedback-and-usage-stats) |
 
 Hidden files, the sort and the icons apply to printing too. Flags such as
@@ -300,6 +301,39 @@ TOML, lsd says where, starts with the defaults, and doesn't save over it.
 lsd used to keep its settings in `~/.config/lsd/config`, one `name = value`
 per line. When only that file is there, lsd writes `config.toml` from it,
 once, and leaves the old file as it was.
+
+### File colors
+
+By default, List and Columns color file names by type. Press `g,` and set
+**Color rows** to **Whole row** to also color the date, size and kind in
+List. Choose **Off** for plain names.
+Selections keep their highlight and files ignored by Git stay dim.
+
+At startup, lsd uses your terminal's palette and adjusts shades that are hard
+to read against the background or alternating rows. If the terminal doesn't
+report its background and text colors, lsd uses its ANSI colors directly.
+Text files and unrecognized files keep the usual text color.
+
+To override individual colors, add a `[colors]` table. Both modes use the
+same overrides.
+
+```toml
+[colors]
+folder = "blue"
+code = "#e5c07b"
+pdf = "none"
+"*.tex" = "green"
+"*.bak" = "bright-black"
+```
+
+The types are `folder`, `app`, `image`, `video`, `audio`, `pdf`, `archive`,
+`code`, `text` and `other`. A file name or pattern wins over a type. Matching
+ignores case, `*` matches any number of characters and `?` matches one.
+The last matching pattern wins.
+
+Use `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` or
+their `bright-` variants for terminal colors, `#rrggbb` for a specific shade,
+or `none` to keep the usual text color. lsd leaves your choices unadjusted.
 
 ### Keys
 

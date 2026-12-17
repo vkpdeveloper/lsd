@@ -186,6 +186,7 @@ fn take(app: &mut App, loaded: Loaded) -> Vec<(usize, String)> {
     errors.sort();
     app.keymap = map;
     app.prefs = loaded.prefs;
+    app.colors = loaded.colors;
     app.config = loaded.file;
     errors
 }
@@ -246,6 +247,8 @@ fn apply(app: &mut App, opt: Opt) {
         Opt::Sidebar => app.sidebar = p.sidebar,
         Opt::Mouse => app.mouse = p.mouse,
         Opt::Icons => app.icons = p.icons,
+        // The views read this directly from the preferences.
+        Opt::ColorRows => {}
         // Read when lsd starts.
         Opt::Usage => {}
     }
@@ -800,6 +803,25 @@ mod tests {
         press(&mut app, " ");
         assert!(app.hidden);
         assert_eq!(app.config.text(), "show-hidden-files = true\n");
+    }
+
+    #[test]
+    fn changing_row_colors_preserves_the_color_table() {
+        let mut app = app();
+        let table = "[colors]\nfolder = \"green\" # mine\n";
+        configure(&mut app, config::parse(None, table));
+        open_at(&mut app, Row::Opt(Opt::ColorRows));
+        assert_eq!(app.prefs.color_rows, config::ColorRows::Name);
+        press(&mut app, "h");
+        let saved = config::parse(None, &app.config.text());
+        assert_eq!(saved.prefs.color_rows, config::ColorRows::None);
+        press(&mut app, "ll");
+        let saved = config::parse(None, &app.config.text());
+        assert_eq!(saved.prefs.color_rows, config::ColorRows::Row);
+        assert!(app.config.text().contains(table));
+        press(&mut app, "r");
+        assert_eq!(app.prefs.color_rows, config::ColorRows::Name);
+        assert_eq!(app.config.text().trim(), table.trim());
     }
 
     #[test]

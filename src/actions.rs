@@ -281,7 +281,7 @@ fn name_of(file: &str) -> String {
 
 /// Whether `name` matches `pattern`, where `*` is any run of characters and
 /// `?` any one.
-fn glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn glob(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     // The usual walk, going back to the last `*` on a miss.

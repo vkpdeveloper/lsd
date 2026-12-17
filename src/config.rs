@@ -1,5 +1,5 @@
 //! The config file, `~/.config/lsd/config.toml` (`%APPDATA%\lsd` on
-//! Windows): settings at the top,
+//! Windows): settings at the top, file colors in `[colors]`,
 //! `[keys]` for keys and `[actions."file"]` for your own actions. The
 //! settings screen writes it too, through toml_edit, changing only what it
 //! must, so comments and the order of the rest stay as they were.
@@ -14,12 +14,14 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use clap::ValueEnum;
+use ratatui::style::Color;
 use toml_edit::{Decor, Document, DocumentMut, Item, Key, RawString, Table, TableLike, Value};
 
 use crate::actions;
 use crate::entry::SortKey;
 use crate::fsops;
-use crate::glyph::Icons;
+use crate::glyph::{Class, Icons};
 use crate::tui::{GroupBy, View};
 
 /// What a new file starts with.
@@ -279,6 +281,44 @@ fn first_table(table: &mut Table) -> Option<&mut Table> {
     first
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorRows {
+    None,
+    Name,
+    Row,
+}
+
+/// Explicit overrides only. Reset means to leave the item plain even if
+/// the theme or a less specific rule would color it.
+#[derive(Default)]
+pub struct ColorRules {
+    types: HashMap<Class, Color>,
+    patterns: Vec<(String, Color)>,
+}
+
+impl ColorRules {
+    pub fn get(&self, class: Class, name: &str) -> Option<Color> {
+        if !self.patterns.is_empty() {
+            let name = name.to_lowercase();
+            for (pattern, color) in self.patterns.iter().rev() {
+                if actions::glob(pattern, &name) {
+                    return Some(*color);
+                }
+            }
+        }
+        self.types.get(&class).copied()
+    }
+}
+
+fn row_color(value: &str) -> Option<Color> {
+    match value {
+        "none" => Some(Color::Reset),
+        // In ratatui, White is bright white and Gray is ANSI white.
+        s if s.eq_ignore_ascii_case("white") => Some(Color::Gray),
+        _ => value.parse().ok(),
+    }
+}
+
 /// The settings other than keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prefs {
@@ -292,6 +332,7 @@ pub struct Prefs {
     pub sidebar: bool,
     pub mouse: bool,
     pub icons: Icons,
+    pub color_rows: ColorRows,
     /// Anonymous usage counts, see `crate::usage`.
     pub usage: bool,
 }
@@ -309,6 +350,7 @@ impl Default for Prefs {
             sidebar: true,
             mouse: true,
             icons: Icons::Emoji,
+            color_rows: ColorRows::Name,
             usage: true,
         }
     }
@@ -327,15 +369,17 @@ pub enum Opt {
     Sidebar,
     Mouse,
     Icons,
+    ColorRows,
     Usage,
 }
 
 const OFF_ON: &[(&str, &str)] = &[("false", "Off"), ("true", "On")];
 const SORTS: [SortKey; 4] = [SortKey::Name, SortKey::Kind, SortKey::Date, SortKey::Size];
 const ICONS: [Icons; 3] = [Icons::Emoji, Icons::Nerd, Icons::None];
+const COLOR_ROWS: [ColorRows; 3] = [ColorRows::None, ColorRows::Name, ColorRows::Row];
 
 impl Opt {
-    pub const ALL: [Opt; 11] = [
+    pub const ALL: [Opt; 12] = [
         Opt::View,
         Opt::Hidden,
         Opt::Sort,
@@ -346,6 +390,7 @@ impl Opt {
         Opt::Sidebar,
         Opt::Mouse,
         Opt::Icons,
+        Opt::ColorRows,
         Opt::Usage,
     ];
 
@@ -362,6 +407,7 @@ impl Opt {
             Opt::Sidebar => "sidebar",
             Opt::Mouse => "mouse",
             Opt::Icons => "icons",
+            Opt::ColorRows => "color-rows",
             Opt::Usage => "usage-stats",
         }
     }
@@ -378,6 +424,7 @@ impl Opt {
             Opt::Sidebar => "Sidebar",
             Opt::Mouse => "Mouse",
             Opt::Icons => "Text icons",
+            Opt::ColorRows => "Color rows",
             Opt::Usage => "Usage stats",
         }
     }
@@ -405,6 +452,7 @@ impl Opt {
                 ("name", "Name"),
             ],
             Opt::Icons => &[("emoji", "Emoji"), ("nerd", "Nerd Font"), ("none", "None")],
+            Opt::ColorRows => &[("none", "Off"), ("name", "Name"), ("row", "Whole row")],
             _ => OFF_ON,
         }
     }
@@ -430,6 +478,10 @@ impl Prefs {
                 .position(|&g| g == self.group)
                 .unwrap_or(0),
             Opt::Icons => ICONS.iter().position(|&i| i == self.icons).unwrap_or(0),
+            Opt::ColorRows => COLOR_ROWS
+                .iter()
+                .position(|&c| c == self.color_rows)
+                .unwrap_or(0),
             Opt::Hidden => self.hidden.into(),
             Opt::Reverse => self.reverse.into(),
             Opt::FoldersFirst => self.folders_first.into(),
@@ -448,6 +500,7 @@ impl Prefs {
             Opt::Sort => self.sort = SORTS[i],
             Opt::Group => self.group = GroupBy::ALL[i],
             Opt::Icons => self.icons = ICONS[i],
+            Opt::ColorRows => self.color_rows = COLOR_ROWS[i],
             Opt::Hidden => self.hidden = i == 1,
             Opt::Reverse => self.reverse = i == 1,
             Opt::FoldersFirst => self.folders_first = i == 1,
@@ -469,6 +522,7 @@ impl Prefs {
 pub struct Loaded {
     pub file: File,
     pub prefs: Prefs,
+    pub colors: ColorRules,
     /// The `[keys]` entries as `trigger=action`, or `clear`, with their line
     /// numbers, for the browser to read.
     pub keybinds: Vec<(usize, String)>,
@@ -509,6 +563,7 @@ pub fn parse(path: Option<PathBuf>, text: &str) -> Loaded {
             ..File::default()
         },
         prefs: Prefs::default(),
+        colors: ColorRules::default(),
         keybinds: Vec::new(),
         actions: HashMap::new(),
         action_keys: Vec::new(),
@@ -529,7 +584,8 @@ pub fn parse(path: Option<PathBuf>, text: &str) -> Loaded {
         match (name, item.as_table_like(), item.as_value()) {
             ("keys", Some(table), _) => loaded.keys(table, text),
             ("actions", Some(table), _) => loaded.actions(table, text),
-            ("keys" | "actions", ..) => {
+            ("colors", Some(table), _) => loaded.colors(table, text),
+            ("keys" | "actions" | "colors", ..) => {
                 let why = format!("{name} is a table: [{name}]");
                 loaded.errors.push((n, why));
             }
@@ -563,6 +619,21 @@ impl Loaded {
                 let names: Vec<&str> = opt.choices().iter().map(|c| c.0).collect();
                 let why = format!("{name} is one of {}", names.join(", "));
                 self.errors.push((n, why));
+            }
+        }
+    }
+
+    fn colors(&mut self, table: &dyn TableLike, text: &str) {
+        for (key, item) in table.iter() {
+            let Some(color) = item.as_str().and_then(row_color) else {
+                let why = format!("“{key}” takes a color like \"blue\", \"#e5c07b\" or \"none\"");
+                self.errors.push((line_at(text, item.span()), why));
+                continue;
+            };
+            if let Ok(class) = Class::from_str(key, true) {
+                self.colors.types.insert(class, color);
+            } else {
+                self.colors.patterns.push((key.to_lowercase(), color));
             }
         }
     }
@@ -707,6 +778,33 @@ mod tests {
 
     fn file(text: &str) -> File {
         parse(None, text).file
+    }
+
+    #[test]
+    fn file_patterns_override_types_and_later_patterns_win() {
+        let loaded = parse(
+            None,
+            r##"color-rows = "row"
+[colors]
+"*.RS" = "bright-black"
+code = "#e5c07b"
+"test?.rs" = "none"
+image = "not-a-color"
+folder = "blue"
+"##,
+        );
+        assert_eq!(loaded.prefs.color_rows, ColorRows::Row);
+        assert_eq!(loaded.errors.len(), 1);
+        assert_eq!(loaded.errors[0].0, 6);
+        let colors = loaded.colors;
+        assert_eq!(
+            colors.get(Class::Code, "main.py"),
+            Some(Color::Rgb(229, 192, 123))
+        );
+        assert_eq!(colors.get(Class::Code, "main.rs"), Some(Color::DarkGray));
+        assert_eq!(colors.get(Class::Code, "Test1.RS"), Some(Color::Reset));
+        assert_eq!(colors.get(Class::Image, "a.jpg"), None);
+        assert_eq!(colors.get(Class::Folder, "src"), Some(Color::Blue));
     }
 
     #[test]

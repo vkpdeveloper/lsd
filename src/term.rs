@@ -272,8 +272,8 @@ pub struct Colors {
     pub bg: Rgb,
     /// The cursor color (OSC 12), when the terminal says.
     pub cursor: Option<Rgb>,
-    /// The theme's ANSI blue (OSC 4), when the terminal says.
-    pub blue: Option<Rgb>,
+    /// ANSI red, green, yellow, blue, magenta and cyan (OSC 4, indices 1..=6).
+    pub palette: [Option<Rgb>; 6],
 }
 
 impl Colors {
@@ -306,13 +306,15 @@ pub struct Answers {
 }
 
 /// Asks the terminal for its text, background and cursor colors (OSC 10, 11
-/// and 12) and its blue (OSC 4), and whether it speaks the kitty keyboard
+/// and 12) and its palette (OSC 4), and whether it speaks the kitty keyboard
 /// protocol, in one round trip. A DA1 request goes last as a sentinel, so
 /// terminals that ignore the questions answer right away. Must be called
 /// before anything else reads stdin. Colors are None if the terminal does not
 /// tell its text and background within `timeout`.
 pub fn ask(timeout: Duration) -> Answers {
-    let request = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;4;?\x1b\\\x1b[?u\x1b[c";
+    let request = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\
+                   \x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\
+                   \x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[?u\x1b[c";
     let Some(reply) = query_tty(request, timeout) else {
         return Answers {
             colors: None,
@@ -333,7 +335,7 @@ fn parse_colors(reply: &str) -> Option<Colors> {
         fg,
         bg,
         cursor: parse_osc_color(reply, "12;"),
-        blue: parse_osc_color(reply, "4;4;"),
+        palette: std::array::from_fn(|i| parse_osc_color(reply, &format!("4;{};", i + 1))),
     })
 }
 
@@ -455,14 +457,14 @@ mod tests {
         assert_eq!(parse_osc_color(reply, "11;"), Some((30, 30, 46)));
         assert!(da1_done(reply.as_bytes()));
         let colors = parse_colors(reply).unwrap();
-        assert_eq!((colors.cursor, colors.blue), (None, None));
+        assert_eq!((colors.cursor, colors.palette), (None, [None; 6]));
 
         // Every answer, the cursor and palette in short and long forms.
         let reply = "\x1b]10;rgb:ed/ed/ed\x1b\\\x1b]11;rgb:0/0/0\x1b\\\x1b]12;rgb:ffff/9999/0707\x1b\\\x1b]4;4;rgb:5252/a8a8/ffff\x1b\\\x1b[?62c";
         let colors = parse_colors(reply).unwrap();
         assert_eq!(colors.fg, (237, 237, 237));
         assert_eq!(colors.cursor, Some((255, 153, 7)));
-        assert_eq!(colors.blue, Some((82, 168, 255)));
+        assert_eq!(colors.palette[3], Some((82, 168, 255)));
         // Without a background there is nothing to mix surfaces from.
         assert_eq!(parse_colors("\x1b]10;rgb:ff/ff/ff\x07\x1b[?62c"), None);
     }

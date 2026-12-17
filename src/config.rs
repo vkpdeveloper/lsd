@@ -298,12 +298,9 @@ pub struct ColorRules {
 
 impl ColorRules {
     pub fn get(&self, class: Class, name: &str) -> Option<Color> {
-        if !self.patterns.is_empty() {
-            let name = name.to_lowercase();
-            for (pattern, color) in self.patterns.iter().rev() {
-                if actions::glob(pattern, &name) {
-                    return Some(*color);
-                }
+        for (pattern, color) in self.patterns.iter().rev() {
+            if actions::glob(pattern, name) {
+                return Some(*color);
             }
         }
         self.types.get(&class).copied()
@@ -633,7 +630,7 @@ impl Loaded {
             if let Ok(class) = Class::from_str(key, true) {
                 self.colors.types.insert(class, color);
             } else {
-                self.colors.patterns.push((key.to_lowercase(), color));
+                self.colors.patterns.push((key.to_owned(), color));
             }
         }
     }
@@ -787,6 +784,7 @@ mod tests {
             r##"color-rows = "row"
 [colors]
 "*.RS" = "bright-black"
+"?.jpg" = "red"
 code = "#e5c07b"
 "test?.rs" = "none"
 image = "not-a-color"
@@ -795,7 +793,7 @@ folder = "blue"
         );
         assert_eq!(loaded.prefs.color_rows, ColorRows::Row);
         assert_eq!(loaded.errors.len(), 1);
-        assert_eq!(loaded.errors[0].0, 6);
+        assert_eq!(loaded.errors[0].0, 7);
         let colors = loaded.colors;
         assert_eq!(
             colors.get(Class::Code, "main.py"),
@@ -803,7 +801,8 @@ folder = "blue"
         );
         assert_eq!(colors.get(Class::Code, "main.rs"), Some(Color::DarkGray));
         assert_eq!(colors.get(Class::Code, "Test1.RS"), Some(Color::Reset));
-        assert_eq!(colors.get(Class::Image, "a.jpg"), None);
+        assert_eq!(colors.get(Class::Image, "İ.JPG"), Some(Color::Red));
+        assert_eq!(colors.get(Class::Image, "ab.jpg"), None);
         assert_eq!(colors.get(Class::Folder, "src"), Some(Color::Blue));
     }
 
@@ -988,7 +987,7 @@ folder = "blue"
         assert_eq!(over.name.as_deref(), Some("Make PNGs"));
         assert_eq!(
             over.files.as_deref(),
-            Some(&["*.heic".into(), "*.heif".into()][..])
+            Some(&["*.heic".into(), "*.HEIF".into()][..])
         );
         assert_eq!(over.each, Some(true));
         assert_eq!(

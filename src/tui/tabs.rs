@@ -150,7 +150,7 @@ fn save(app: &mut App) -> Tab {
         sort: app.sort,
         group: app.group,
         hidden: app.hidden,
-        filter: app.filter.clone(),
+        filter: app.filter.value().to_string(),
         search: app.search.clone(),
         back: std::mem::take(&mut app.back),
         fwd: std::mem::take(&mut app.fwd),
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(f.app.cwd, f.root.join("b"));
         assert_eq!(f.app.view, View::Gallery);
         assert_eq!(f.app.sort.key, SortKey::Size);
-        assert_eq!(f.app.filter, "2");
+        assert_eq!(f.app.filter.value(), "2");
         assert_eq!(f.app.visible.len(), 1);
         assert_eq!(f.selected(), "b2.txt");
         f.app.go_back();

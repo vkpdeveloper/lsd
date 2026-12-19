@@ -5,14 +5,14 @@
 use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode, describe_items, normalize};
 use super::extract::tilde;
-use super::input::word_start;
+use super::field::{Field, Outcome};
 use super::theme::Theme;
 use super::ui::{edit_line, fill, glyph, keys_at, text};
 use super::work::Msg;
@@ -33,7 +33,7 @@ pub struct Picker {
     error: Option<String>,
     /// A path being typed, after `/` or `~`. The list shows the folders it
     /// may go on to.
-    typed: Option<String>,
+    typed: Option<Field>,
     /// The folder of a typed path that couldn't be listed, and why, so it
     /// isn't asked for again until the path changes.
     missing: Option<(PathBuf, String)>,
@@ -221,7 +221,7 @@ fn folders(app: &mut App) -> Option<Vec<Entry>> {
     let Mode::Send(p) = &app.mode else {
         return None;
     };
-    let Some(text) = p.typed.clone() else {
+    let Some(typed) = p.typed.clone() else {
         // A folder that can't be listed isn't asked for again and again.
         if p.error.is_some() {
             return Some(Vec::new());
@@ -229,7 +229,7 @@ fn folders(app: &mut App) -> Option<Vec<Entry>> {
         let dir = p.dir.clone()?;
         return folders_in(app, &dir, app.hidden);
     };
-    let (head, part) = split_typed(&text);
+    let (head, part) = split_typed(typed.value());
     let dir = resolve(&app.servers, p, head)?;
     if p.missing
         .as_ref()
@@ -277,7 +277,7 @@ fn enter(app: &mut App) {
 
 /// `/` or `~`: starts typing a path.
 fn start_typing(p: &mut Picker, first: char) {
-    p.typed = Some(first.to_string());
+    p.typed = Some(Field::new(&first.to_string()));
     p.missing = None;
     p.error = None;
     p.sel = 0;
@@ -289,12 +289,13 @@ fn start_typing(p: &mut Picker, first: char) {
 fn go_typed(app: &mut App) {
     let list = folders(app).unwrap_or_default();
     let Mode::Send(p) = &mut app.mode else { return };
-    let Some(text) = p.typed.clone() else { return };
-    let (_, part) = split_typed(&text);
+    let Some(typed) = p.typed.clone() else { return };
+    let text = typed.value();
+    let (_, part) = split_typed(text);
     let picked = list.get(p.sel).filter(|_| !part.is_empty());
     let dir = match picked {
         Some(e) => Some(e.path.clone()),
-        None => resolve(&app.servers, p, &text),
+        None => resolve(&app.servers, p, text),
     };
     if let Some(dir) = dir {
         p.typed = None;
@@ -314,7 +315,7 @@ fn complete(app: &mut App) {
     let Some(list) = folders(app) else { return };
     let Some(p) = picker(app) else { return };
     let Some(text) = &p.typed else { return };
-    let (head, part) = split_typed(text);
+    let (head, part) = split_typed(text.value());
     let Some(first) = list.first() else { return };
     let mut common: Vec<char> = first.name.chars().collect();
     for e in &list[1..] {
@@ -331,34 +332,30 @@ fn complete(app: &mut App) {
         let Some(e) = list.get(p.sel) else { return };
         format!("{head}{}/", e.name)
     };
-    p.typed = Some(done);
+    p.typed = Some(Field::new(&done));
     p.missing = None;
     p.sel = 0;
     p.top = 0;
 }
 
 fn type_key(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let Some(p) = picker(app) else { return };
-    let Some(text) = &mut p.typed else { return };
+    let Some(field) = &mut p.typed else { return };
     match k.code {
         KeyCode::Enter => return go_typed(app),
         KeyCode::Tab => return complete(app),
         KeyCode::Down => return p.sel += 1,
         KeyCode::Up => return p.sel = p.sel.saturating_sub(1),
         KeyCode::Esc => p.typed = None,
+        // Backspace that empties it ends the typing, as it always has.
         KeyCode::Backspace => {
-            if text.pop().is_none() || text.is_empty() {
+            if field.key(k) == Outcome::Edited && field.is_empty() {
                 p.typed = None;
             }
         }
-        KeyCode::Char('u') if ctrl => text.clear(),
-        KeyCode::Char('w') if ctrl => {
-            let chars: Vec<char> = text.chars().collect();
-            *text = chars[..word_start(&chars)].iter().collect();
+        _ => {
+            field.key(k);
         }
-        KeyCode::Char(c) if !ctrl => text.push(c),
-        _ => return,
     }
     p.missing = None;
     p.sel = 0;
@@ -507,9 +504,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     // Where it is, or the path being typed.
     let path_y = inner.y + 1;
     if let Some(typed) = &p.typed {
-        let chars: Vec<char> = typed.chars().collect();
         let line = Rect::new(inner.x, path_y, inner.width, 1);
-        edit_line(buf, line, &chars, chars.len(), true, Style::new());
+        edit_line(buf, line, &typed.chars(), typed.at(), true, Style::new());
     } else if let Some(dir) = &p.dir {
         let shown = match remote::is_remote(dir) {
             true => remote::display(dir),
@@ -616,7 +612,7 @@ mod tests {
             sel: 0,
             top: 0,
             error: None,
-            typed: Some(String::new()),
+            typed: Some(Field::new("")),
             missing: None,
         }
     }

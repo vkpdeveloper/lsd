@@ -14,14 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Hit, Mode};
+use super::field::Field;
 use super::hints;
-use super::input::word_start;
 use super::theme::Theme;
 use super::ui::{edit_line, fill, keys, keys_at, text};
 use super::undo::{Action, Note, Step};
@@ -66,17 +66,16 @@ pub enum Event {
 /// What the `Mode::Extract` popup asks.
 pub enum Prompt {
     /// Where to extract to.
-    Dest(Field),
+    Dest(Dest),
     /// Whether to stop the running job.
     Stop,
 }
 
-pub struct Field {
+pub struct Dest {
     archive: PathBuf,
     /// Relative paths start here.
     base: PathBuf,
-    text: Vec<char>,
-    cursor: usize,
+    text: Field,
 }
 
 impl Archives {
@@ -230,14 +229,11 @@ impl App {
         }
         // Inside an archive, next to the outermost one.
         let base = self.arc.outside(&self.cwd);
-        let text: Vec<char> = tilde(&archive::default_dest(&base, &e.name))
-            .chars()
-            .collect();
-        self.mode = Mode::Extract(Prompt::Dest(Field {
+        let text = tilde(&archive::default_dest(&base, &e.name));
+        self.mode = Mode::Extract(Prompt::Dest(Dest {
             archive: e.path.clone(),
             base,
-            cursor: text.len(),
-            text,
+            text: Field::new(&text),
         }));
     }
 
@@ -347,7 +343,6 @@ impl App {
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let Mode::Extract(prompt) = &mut app.mode else {
         return;
     };
@@ -366,50 +361,25 @@ pub fn key(app: &mut App, k: KeyEvent) {
     match k.code {
         KeyCode::Esc => app.mode = Mode::Normal,
         KeyCode::Enter => {
-            let typed: String = f.text.iter().collect();
-            let typed = typed.trim();
+            let typed = f.text.value().trim().to_string();
             if typed.is_empty() {
                 return;
             }
-            let (archive, dest) = (f.archive.clone(), expand(typed, &f.base));
+            let (archive, dest) = (f.archive.clone(), expand(&typed, &f.base));
             app.mode = Mode::Normal;
             app.start_extract(archive, dest);
         }
         KeyCode::Tab => complete(f),
-        KeyCode::Left => f.cursor = f.cursor.saturating_sub(1),
-        KeyCode::Right => f.cursor = (f.cursor + 1).min(f.text.len()),
-        KeyCode::Home => f.cursor = 0,
-        KeyCode::End => f.cursor = f.text.len(),
-        KeyCode::Char('a') if ctrl => f.cursor = 0,
-        KeyCode::Char('e') if ctrl => f.cursor = f.text.len(),
-        KeyCode::Char('u') if ctrl => {
-            f.text.drain(..f.cursor);
-            f.cursor = 0;
+        _ => {
+            f.text.key(k);
         }
-        KeyCode::Char('w') if ctrl => {
-            let start = word_start(&f.text[..f.cursor]);
-            f.text.drain(start..f.cursor);
-            f.cursor = start;
-        }
-        KeyCode::Backspace if f.cursor > 0 => {
-            f.cursor -= 1;
-            f.text.remove(f.cursor);
-        }
-        KeyCode::Delete if f.cursor < f.text.len() => {
-            f.text.remove(f.cursor);
-        }
-        KeyCode::Char(c) if !ctrl => {
-            f.text.insert(f.cursor, c);
-            f.cursor += 1;
-        }
-        _ => {}
     }
 }
 
 /// Tab: completes the last part of the path to the folders it starts, as
 /// far as they agree. One match also gets its slash.
-fn complete(f: &mut Field) {
-    let typed: String = f.text[..f.cursor].iter().collect();
+fn complete(f: &mut Dest) {
+    let typed = f.text.before().to_string();
     let (head, part) = match typed.rfind('/') {
         Some(at) => typed.split_at(at + 1),
         None => ("", typed.as_str()),
@@ -438,14 +408,12 @@ fn complete(f: &mut Field) {
     if common.len() < part.chars().count() {
         return;
     }
-    let mut done: Vec<char> = head.chars().chain(common).collect();
+    let mut done = head.to_string();
+    done.extend(common);
     if names.len() == 1 {
         done.push('/');
     }
-    let rest = f.text.split_off(f.cursor);
-    f.cursor = done.len();
-    f.text = done;
-    f.text.extend(rest);
+    f.text.replace_before(&done);
 }
 
 /// The destination popup, over the files.
@@ -471,7 +439,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
         .title_style(th.dim)
         .render(rect, buf);
     let inner = rect.inner(Margin::new(2, 1));
-    edit_line(buf, inner, &f.text, f.cursor, true, Style::new());
+    edit_line(buf, inner, &f.text.chars(), f.text.at(), true, Style::new());
 }
 
 /// The bottom line while the popup is open.
@@ -618,26 +586,22 @@ mod tests {
             std::fs::create_dir(tmp.path().join(dir)).unwrap();
         }
         std::fs::write(tmp.path().join("Doc.txt"), "").unwrap();
-        let mut f = Field {
+        let mut f = Dest {
             archive: PathBuf::new(),
             base: tmp.path().to_path_buf(),
-            text: "do".chars().collect(),
-            cursor: 2,
+            text: Field::new("do"),
         };
-        let text = |f: &Field| f.text.iter().collect::<String>();
         complete(&mut f);
         assert_eq!(
-            text(&f),
+            f.text.value(),
             "Do",
             "as far as the folders agree, files left out"
         );
-        f.text.push('w');
-        f.cursor = 3;
+        f.text.set("Dow");
         complete(&mut f);
-        assert_eq!(text(&f), "Downloads/");
-        f.text = ".h".chars().collect();
-        f.cursor = 2;
+        assert_eq!(f.text.value(), "Downloads/");
+        f.text.set(".h");
         complete(&mut f);
-        assert_eq!(text(&f), ".hidden/");
+        assert_eq!(f.text.value(), ".hidden/");
     }
 }

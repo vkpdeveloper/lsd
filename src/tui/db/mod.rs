@@ -25,7 +25,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
-use super::table::{Field, Grid, Outcome};
+use super::field::Field;
+use super::table::{Grid, Outcome};
 use super::work::Msg;
 use crate::doc::Line;
 use crate::entry::Entry;
@@ -677,19 +678,21 @@ impl Explorer {
             Input::Search(field) => {
                 match k.code {
                     KeyCode::Enter => {
-                        self.query = field.value();
+                        self.query = field.value().to_string();
                         self.input = Input::None;
                         self.search(false, false);
                     }
                     KeyCode::Esc => self.input = Input::None,
-                    _ => field.key(k),
+                    _ => {
+                        field.key(k);
+                    }
                 }
                 return Outcome::Stay;
             }
             Input::Edit(field) => {
                 match k.code {
                     KeyCode::Enter | KeyCode::Tab => {
-                        let value = field.value();
+                        let value = field.value().to_string();
                         self.input = Input::None;
                         self.set(Some(value));
                         self.next_cell(k.code);
@@ -699,7 +702,9 @@ impl Explorer {
                         self.set(None);
                     }
                     KeyCode::Esc => self.input = Input::None,
-                    _ => field.key(k),
+                    _ => {
+                        field.key(k);
+                    }
                 }
                 return Outcome::Stay;
             }

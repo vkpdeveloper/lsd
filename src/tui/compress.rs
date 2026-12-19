@@ -8,14 +8,14 @@ use std::io;
 use std::path::PathBuf;
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Mode, describe_items};
+use super::field::Field;
 use super::hints;
-use super::input::word_start;
 use super::theme::Theme;
 use super::ui::{edit_line, fill, keys, text};
 use super::undo::{Action, Note, Step};
@@ -43,28 +43,6 @@ enum Focus {
     Password,
 }
 
-#[derive(Default)]
-struct Field {
-    text: Vec<char>,
-    cursor: usize,
-}
-
-impl Field {
-    /// `name`, with the cursor before its extension, ready to retype the
-    /// name and keep the format.
-    fn named(name: &str) -> Field {
-        let text: Vec<char> = name.chars().collect();
-        Field {
-            cursor: archive::stem(name).chars().count(),
-            text,
-        }
-    }
-
-    fn string(&self) -> String {
-        self.text.iter().collect()
-    }
-}
-
 impl Prompt {
     /// The rows Tab moves through. Only a zip has a password.
     fn rows(&self) -> &'static [Focus] {
@@ -86,15 +64,15 @@ impl Prompt {
     fn switch(&mut self, by: isize) {
         let at = FORMATS.iter().position(|&k| k == self.kind).unwrap_or(0);
         let kind = FORMATS[(at as isize + by).rem_euclid(FORMATS.len() as isize) as usize];
-        let name = self.name.string();
+        let name = self.name.value();
         let name = if name == suggest(&self.dir, &self.items, self.kind) {
             suggest(&self.dir, &self.items, kind)
         } else if name.trim().is_empty() {
-            name
+            name.to_string()
         } else {
             with_extension(name.trim(), kind)
         };
-        self.name = Field::named(&name);
+        self.name = Field::new(&name).seeked(archive::stem(&name).chars().count());
         self.kind = kind;
     }
 }
@@ -122,7 +100,7 @@ impl App {
             dir: self.cwd.clone(),
             items,
             kind,
-            name: Field::named(&name),
+            name: Field::new(&name).seeked(archive::stem(&name).chars().count()),
             password: Field::default(),
             focus: Focus::Name,
         });
@@ -132,7 +110,7 @@ impl App {
         let Mode::Compress(p) = &self.mode else {
             return;
         };
-        let typed = p.name.string();
+        let typed = p.name.value().to_string();
         if typed.trim().is_empty() {
             return;
         }
@@ -147,7 +125,8 @@ impl App {
             ..
         } = p;
         let name = with_extension(typed.trim(), kind);
-        let password = (kind == Kind::Zip && !password.text.is_empty()).then(|| password.string());
+        let password =
+            (kind == Kind::Zip && !password.is_empty()).then(|| password.value().to_string());
         // The next archive starts in this format.
         self.archive_format = kind;
         for item in &items {
@@ -210,43 +189,13 @@ pub fn key(app: &mut App, k: KeyEvent) {
         (KeyCode::Right | KeyCode::Char('l' | ' '), Focus::Format) => p.switch(1),
         // A name, not a path.
         (KeyCode::Char('/'), Focus::Name) => {}
-        (_, Focus::Name) => edit(&mut p.name, k),
-        (_, Focus::Password) => edit(&mut p.password, k),
+        (_, Focus::Name) => {
+            p.name.key(k);
+        }
+        (_, Focus::Password) => {
+            p.password.key(k);
+        }
         (_, Focus::Format) => {}
-    }
-}
-
-/// Typing in a field, as in the other prompts.
-fn edit(f: &mut Field, k: KeyEvent) {
-    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    match k.code {
-        KeyCode::Left => f.cursor = f.cursor.saturating_sub(1),
-        KeyCode::Right => f.cursor = (f.cursor + 1).min(f.text.len()),
-        KeyCode::Home => f.cursor = 0,
-        KeyCode::End => f.cursor = f.text.len(),
-        KeyCode::Char('a') if ctrl => f.cursor = 0,
-        KeyCode::Char('e') if ctrl => f.cursor = f.text.len(),
-        KeyCode::Char('u') if ctrl => {
-            f.text.drain(..f.cursor);
-            f.cursor = 0;
-        }
-        KeyCode::Char('w') if ctrl => {
-            let start = word_start(&f.text[..f.cursor]);
-            f.text.drain(start..f.cursor);
-            f.cursor = start;
-        }
-        KeyCode::Backspace if f.cursor > 0 => {
-            f.cursor -= 1;
-            f.text.remove(f.cursor);
-        }
-        KeyCode::Delete if f.cursor < f.text.len() => {
-            f.text.remove(f.cursor);
-        }
-        KeyCode::Char(c) if !ctrl => {
-            f.text.insert(f.cursor, c);
-            f.cursor += 1;
-        }
-        _ => {}
     }
 }
 
@@ -292,19 +241,19 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, th: &Theme) {
             Focus::Name => edit_line(
                 buf,
                 area,
-                &p.name.text,
-                p.name.cursor,
+                &p.name.chars(),
+                p.name.at(),
                 focused,
                 Style::new(),
             ),
             Focus::Format => formats(buf, area, p.kind, focused, th),
-            Focus::Password if p.password.text.is_empty() => {
+            Focus::Password if p.password.is_empty() => {
                 text(buf, area.x, y, "Optional", area.width, th.faint);
                 edit_line(buf, area, &[], 0, focused, th.faint);
             }
             Focus::Password => {
-                let dots = vec!['•'; p.password.text.len()];
-                edit_line(buf, area, &dots, p.password.cursor, focused, Style::new());
+                let dots = vec!['•'; p.password.chars().len()];
+                edit_line(buf, area, &dots, p.password.at(), focused, Style::new());
             }
         }
     }
@@ -369,7 +318,7 @@ mod tests {
     use crate::archive::Codec;
     use crate::entry::{Entry, Sort};
     use crate::fsops::tests::TempDir;
-    use ratatui::crossterm::event::Event;
+    use ratatui::crossterm::event::{Event, KeyModifiers};
 
     fn browse_in(dir: &Path) -> (App, Receiver<Msg>) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -441,15 +390,15 @@ mod tests {
         app.marks.insert(tmp.path().join("a.txt"));
         app.marks.insert(tmp.path().join("b.txt"));
         press(&mut app, KeyCode::Char('B'));
-        assert_eq!(prompt(&app).name.string(), "Archive.zip");
+        assert_eq!(prompt(&app).name.value(), "Archive.zip");
 
         // The format follows the name, and only a zip asks for a password.
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Right);
-        assert_eq!(prompt(&app).name.string(), "Archive.tar.gz");
+        assert_eq!(prompt(&app).name.value(), "Archive.tar.gz");
         assert_eq!(prompt(&app).rows().len(), 2);
         press(&mut app, KeyCode::Left);
-        assert_eq!(prompt(&app).name.string(), "Archive.zip");
+        assert_eq!(prompt(&app).name.value(), "Archive.zip");
         press(&mut app, KeyCode::Tab);
         assert!(prompt(&app).focus == Focus::Password);
         typed(&mut app, "hunter2");
@@ -484,7 +433,7 @@ mod tests {
         app.mode = Mode::Normal;
         app.archive_format = Kind::Tar(Codec::Xz);
         press(&mut app, KeyCode::Char('B'));
-        assert_eq!(prompt(&app).name.string(), "a.txt.tar.xz");
+        assert_eq!(prompt(&app).name.value(), "a.txt.tar.xz");
     }
 
     #[test]
@@ -493,15 +442,15 @@ mod tests {
         fs::create_dir(tmp.path().join("photos")).unwrap();
         let (mut app, _rx) = browse_in(tmp.path());
         press(&mut app, KeyCode::Char('B'));
-        assert_eq!(prompt(&app).name.string(), "photos.zip");
+        assert_eq!(prompt(&app).name.value(), "photos.zip");
         // The cursor waits before ".zip".
         typed(&mut app, " 2/");
-        assert_eq!(prompt(&app).name.string(), "photos 2.zip");
+        assert_eq!(prompt(&app).name.value(), "photos 2.zip");
         press(&mut app, KeyCode::BackTab);
         press(&mut app, KeyCode::BackTab);
         assert!(prompt(&app).focus == Focus::Format);
         press(&mut app, KeyCode::Char('h'));
-        assert_eq!(prompt(&app).name.string(), "photos 2.tar.bz2");
+        assert_eq!(prompt(&app).name.value(), "photos 2.tar.bz2");
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
     }

@@ -719,8 +719,8 @@ fn arrange(groups: &[Vec<Pair>], room: u16) -> Vec<Vec<Pair>> {
 /// The `?` list over the browser, narrowed by `App::help_search` and
 /// scrolled by `App::help_top`, with its own footer.
 pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
-    let list = search(key_list(&app.keymap), &app.help_search);
-    let none = format!("No keys match “{}”", app.help_search);
+    let list = search(key_list(&app.keymap), app.help_search.value());
+    let none = format!("No keys match “{}”", app.help_search.value());
     let mut groups: Vec<(&str, &[Pair])> = list.iter().map(|(n, p)| (*n, p.as_slice())).collect();
     if groups.is_empty() {
         groups.push((&none, &[]));
@@ -757,7 +757,9 @@ pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
     // The search, as it's typed or as it narrows the list, in what the keys
     // leave, though never less than a third.
     if app.help_typing || !app.help_search.is_empty() {
-        let typed: Vec<char> = format!("/{}", app.help_search).chars().collect();
+        let mut typed: Vec<char> = vec!['/'];
+        typed.extend(app.help_search.chars());
+        let at = app.help_search.at() + 1;
         let room = w.saturating_sub(keys_width(&pairs) + 2).max(w / 3);
         let tw = (typed.len() as u16 + 1).min(room);
         let style = if app.help_typing {
@@ -766,7 +768,7 @@ pub fn help(buf: &mut Buffer, area: Rect, app: &mut App, th: &Theme) {
             th.dim
         };
         let line = Rect::new(x, footer.y, tw, 1);
-        edit_line(buf, line, &typed, typed.len(), app.help_typing, style);
+        edit_line(buf, line, &typed, at, app.help_typing, style);
         x += tw + 2;
         w = w.saturating_sub(tw + 2);
     }

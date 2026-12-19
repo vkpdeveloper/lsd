@@ -40,6 +40,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::app::{App, Handoff, Hit, Mode};
+use super::field::{Field, Outcome};
 use super::hints;
 use super::ui::{self, Ctx, centered, edit_line, fill, text, text_right};
 use super::views;
@@ -163,7 +164,7 @@ pub struct Excerpt {
 
 pub struct Finder {
     kind: Kind,
-    query: String,
+    query: Field,
     root: PathBuf,
     items: Vec<Item>,
     total: usize,
@@ -204,7 +205,7 @@ impl Finder {
     pub fn new(tx: Sender<Msg>) -> Finder {
         Finder {
             kind: Kind::Files,
-            query: String::new(),
+            query: Field::default(),
             root: PathBuf::new(),
             items: Vec::new(),
             total: 0,
@@ -248,7 +249,7 @@ impl Finder {
             id: self.search,
             root: self.root.clone(),
             kind: self.kind,
-            query: self.query.clone(),
+            query: self.query.value().to_string(),
             abort: self.abort.clone(),
         });
         if jobs.send(job).is_err() {
@@ -258,7 +259,7 @@ impl Finder {
 
     /// The files of a fixed list with the query in their path.
     fn narrow(&mut self) {
-        let needle = self.query.to_lowercase();
+        let needle = self.query.value().to_lowercase();
         self.items = self
             .all
             .iter()
@@ -333,7 +334,7 @@ pub fn open(app: &mut App, scope: Scope, kind: Kind) {
     f.kind = kind;
     f.fixed = None;
     f.all.clear();
-    f.query.clear();
+    f.query.set("");
     f.items.clear();
     f.state = State::Idle;
     f.sel = 0;
@@ -357,7 +358,7 @@ pub fn open_list(
     f.search += 1;
     f.fixed = Some(title);
     f.kind = Kind::Files;
-    f.query.clear();
+    f.query.set("");
     f.items.clear();
     f.all.clear();
     f.state = State::Searching;
@@ -570,7 +571,6 @@ fn track(f: &Finder, path: PathBuf) {
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = k.modifiers.contains(KeyModifiers::ALT);
     let page = app.finder.list.height.max(1) as isize;
     let f = &mut app.finder;
     match k.code {
@@ -594,33 +594,11 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::PageDown => step(app, page),
         KeyCode::Home if ctrl => select(app, 0),
         KeyCode::End if ctrl => select(app, usize::MAX),
-        KeyCode::Backspace if alt => delete_word(f),
-        KeyCode::Char('w') if ctrl => delete_word(f),
-        KeyCode::Backspace => {
-            if f.query.pop().is_some() {
+        _ => {
+            if f.query.key(k) == Outcome::Edited {
                 f.search();
             }
         }
-        KeyCode::Char('u') if ctrl => {
-            if !f.query.is_empty() {
-                f.query.clear();
-                f.search();
-            }
-        }
-        KeyCode::Char(c) if !ctrl && !alt => {
-            f.query.push(c);
-            f.search();
-        }
-        _ => {}
-    }
-}
-
-fn delete_word(f: &mut Finder) {
-    let chars: Vec<char> = f.query.chars().collect();
-    let keep = super::input::word_start(&chars);
-    if keep < chars.len() {
-        f.query = chars[..keep].iter().collect();
-        f.search();
     }
 }
 
@@ -760,8 +738,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &mut App, cx: &mut Ctx) {
     text_right(buf, inner.right() - 1, y, &status, th.dim);
     text(buf, inner.x + 1, y, "›", 1, th.accent);
     let field = Rect::new(inner.x + 3, y, inner.width.saturating_sub(5 + status_w), 1);
-    let chars: Vec<char> = f.query.chars().collect();
-    edit_line(buf, field, &chars, chars.len(), true, Style::new());
+    let chars = f.query.chars();
+    edit_line(buf, field, &chars, f.query.at(), true, Style::new());
     if chars.is_empty() {
         let hint = match f.kind {
             _ if f.fixed.is_some() => "Filter",

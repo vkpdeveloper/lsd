@@ -236,6 +236,12 @@ can be changed in [Settings](#settings).
 | `ZZ` `ZQ` `:qa` | Quit, with every tab |
 | `Q` | Quit, and leave your shell where it was. See [Shell setup](#shell-setup) |
 
+Every field types the same way: the filter, a rename, the `:` line, and the
+prompts for finding, jumping, tags, extracting and compressing. `←` `→` move a
+character, `Option-←` `Option-→` (or `Ctrl-←` `Ctrl-→`) move a word,
+`Option-Delete` and `Ctrl-w` delete one, and `Ctrl-A` `Ctrl-E` or `Home` `End`
+go to the ends of the line.
+
 The mouse works too. Click to select, double click to open, and click the
 top bar, any folder in its path, the sidebar and prompts. Shift-click or
 Ctrl-click marks. Right click opens a menu for the item, with your
